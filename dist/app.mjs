@@ -7,6 +7,7 @@ const $ = id => document.getElementById(id);
 const collator = new Intl.Collator('ru', { sensitivity: 'base', numeric: true });
 let rawEvents = [], eventFiles = [], scheduleFiles = [], presenceFiles = [], schedule = null, presence = null, exportSheets = [];
 let defaultStart = '', defaultEnd = '';
+let uploadGeneration = 0;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const stamp = ts => ts == null ? '—' : new Date(ts).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const fmt = ms => ms == null ? '—' : duration(ms);
@@ -105,12 +106,20 @@ function recalculate() {
 function refresh(resetDates = false) {
   const range = reportCoverage(rawEvents, presence);
   $('workspace').hidden = !range && !schedule;
-  $('clear-data').hidden = !rawEvents.length && !schedule && !presence;
-  if ($('workspace').hidden) return;
+  $('clear-data').hidden = !eventFiles.length && !scheduleFiles.length && !presenceFiles.length;
+  const fromInput = $('from-date'), toInput = $('to-date');
+  if ($('workspace').hidden) {
+    defaultStart = defaultEnd = '';
+    fromInput.value = toInput.value = '';
+    fromInput.max = toInput.max = '';
+    exportSheets = [];
+    $('export-all').disabled = true;
+    return;
+  }
   const lastDate = range ? localDate(range.end) : '';
-  $('from-date').max = lastDate;
-  $('to-date').max = lastDate;
-  let from = range ? localDate(range.start) : '', to = lastDate;
+  fromInput.max = toInput.max = lastDate;
+  const firstDate = range ? localDate(range.start) : '';
+  let from = firstDate, to = lastDate;
   if (schedule && !range) {
     from = schedule.fromDate;
     to = schedule.toDate;
@@ -118,22 +127,45 @@ function refresh(resetDates = false) {
     if (from < schedule.fromDate) from = schedule.fromDate;
     if (to > schedule.toDate) to = schedule.toDate;
   }
-  if (resetDates || !$('from-date').value || lastDate && $('from-date').value > lastDate) {
-    $('from-date').value = from;
-    $('to-date').value = to;
-  } else {
-    if ($('from-date').value === defaultStart) $('from-date').value = from;
-    if ($('to-date').value === defaultEnd) $('to-date').value = to;
+  let selectedFrom = resetDates || !fromInput.value || fromInput.value === defaultStart ? from : fromInput.value;
+  let selectedTo = resetDates || !toInput.value || toInput.value === defaultEnd ? to : toInput.value;
+  if (lastDate && selectedTo > lastDate) selectedTo = lastDate;
+  if (selectedFrom > selectedTo || (firstDate && selectedTo < firstDate)) {
+    selectedFrom = from;
+    selectedTo = to;
   }
+  fromInput.value = selectedFrom;
+  toInput.value = selectedTo;
   defaultStart = from;
   defaultEnd = to;
   recalculate();
 }
-function loadFiles({ inputId, labelId, type, message, current, parse, append, resetDates }) {
-  $(inputId).addEventListener('change',async event=>{
-    const input = event.target, files = [...input.files];
+
+function renderFileList(list, files) {
+  if (!files.length) {
+    list.textContent = 'Файлы не выбраны';
+    list.removeAttribute('title');
+    return;
+  }
+  list.title = files.map(file => file.name).join(' / ');
+  list.innerHTML = `<ul class="file-items">${files.map((file, index) => {
+    const name = esc(file.name);
+    return `<li><span title="${name}">${name}</span><button type="button" class="file-remove" data-file-index="${index}" aria-label="Удалить файл ${name}" title="Удалить из расчёта">×</button></li>`;
+  }).join('')}</ul>`;
+}
+
+function loadFiles({ inputId, labelId, type, message, current, parse, replace, resetDates }) {
+  const input = $(inputId), list = $(labelId);
+  const update = (files, reset) => {
+    const notes = replace(files);
+    renderFileList(list, files);
+    refresh(reset);
+    return notes;
+  };
+  input.addEventListener('change',async ()=>{
+    const files = [...input.files];
     if (!files.length) return;
-    const previous = current(), added = [], errors = [];
+    const generation = uploadGeneration, added = [], errors = [];
     input.disabled = true;
     notify(message);
     try {
@@ -141,14 +173,9 @@ function loadFiles({ inputId, labelId, type, message, current, parse, append, re
         try { added.push({ name:file.name, data:parse(await readWorkbook(file, type), file.name) }); }
         catch(error) { errors.push(`${file.name}: ${error.message}`); }
       }
-      if (previous !== current()) return;
+      if (generation !== uploadGeneration) return;
       if (added.length) {
-        const updated = [...previous, ...added];
-        errors.push(...append(updated, added));
-        const filenames = updated.map(file => file.name).join(' / ');
-        $(labelId).textContent = filenames;
-        $(labelId).title = filenames;
-        refresh(resetDates);
+        errors.push(...update([...current(), ...added], resetDates));
       }
       notify(errors.join(' '));
     } catch(error) { notify(error.message); }
@@ -157,30 +184,43 @@ function loadFiles({ inputId, labelId, type, message, current, parse, append, re
       input.disabled = false;
     }
   });
+  list.addEventListener('click', event => {
+    const button = event.target.closest('button[data-file-index]');
+    if (!button) return;
+    const index = Number(button.dataset.fileIndex), files = current();
+    const removed = files[index];
+    if (!removed) return;
+    try {
+      const notes = update(files.filter((_, i) => i !== index), false);
+      notify([`Удалён из расчёта файл «${removed.name}».`, ...notes].join(' '));
+      const buttons = list.querySelectorAll('button[data-file-index]');
+      (buttons[index] || buttons[buttons.length - 1] || input).focus();
+    } catch(error) { notify(error.message); }
+  });
 }
 
 loadFiles({
   inputId:'files', labelId:'file-list', type:'events', message:'Читаю проходы…', current:()=>eventFiles, parse:parseEvents,
-  append(updated, added) {
-    rawEvents = [...rawEvents, ...added.flatMap(file => file.data.events)];
+  replace(updated) {
+    rawEvents = updated.flatMap(file => file.data.events);
     eventFiles = updated;
-    const invalid = added.reduce((sum,file) => sum + file.data.rejected.length, 0);
+    const invalid = updated.reduce((sum,file) => sum + file.data.rejected.length, 0);
     return invalid ? [`Некорректных строк — ${invalid}.`] : [];
   },
 });
 loadFiles({
   inputId:'schedule-file', labelId:'schedule-label', type:'schedule', message:'Читаю месячные графики…',
   current:()=>scheduleFiles, parse:parseSchedule, resetDates:true,
-  append(updated) {
+  replace(updated) {
     schedule = mergeSchedules(updated.map(file => file.data));
     scheduleFiles = updated;
-    return schedule.warnings.length ? [`Замечаний в графиках — ${schedule.warnings.length}. Подробности в строках отчёта.`] : [];
+    return schedule?.warnings.length ? [`Замечаний в графиках — ${schedule.warnings.length}. Подробности в строках отчёта.`] : [];
   },
 });
 loadFiles({
   inputId:'presence-file', labelId:'presence-label', type:'presence', message:'Читаю сводки…', current:()=>presenceFiles, parse:parsePresence,
-  append(updated) {
-    presence = mergePresence(updated.map(file => file.data));
+  replace(updated) {
+    presence = updated.length ? mergePresence(updated.map(file => file.data)) : null;
     presenceFiles = updated;
     return [];
   },
@@ -193,11 +233,11 @@ document.querySelectorAll('.tab').forEach(tab=>tab.addEventListener('click',()=>
 }));
 $('clear-data').addEventListener('click',()=>{
   if(!confirm('Удалить загруженные данные?'))return;
-  rawEvents=[];eventFiles=[];scheduleFiles=[];presenceFiles=[];schedule=null;presence=null;exportSheets=[];defaultStart='';defaultEnd='';
-  $('workspace').hidden=true;$('clear-data').hidden=true;
+  uploadGeneration++;
+  rawEvents=[];eventFiles=[];scheduleFiles=[];presenceFiles=[];schedule=null;presence=null;
   for (const id of ['file-list','schedule-label','presence-label']) {
-    $(id).textContent = 'Файлы не выбраны';
-    $(id).removeAttribute('title');
+    renderFileList($(id), []);
   }
-  $('from-date').value='';$('to-date').value='';$('from-date').max='';$('to-date').max='';notify('Данные удалены.');
+  refresh();
+  notify('Данные удалены.');
 });

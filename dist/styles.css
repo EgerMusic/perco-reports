@@ -12,6 +12,13 @@
 .attendance-table tbody tr.result-green{background:#e0f4e4;--result-color:#18803c}.attendance-table tbody tr.result-red{background:#ffded8;--result-color:#d62828}.attendance-table tbody tr.result-amber{background:#fff0c2;--result-color:#e99b00}.attendance-table tbody tr.result-gray{--result-color:#8c9ba5}.attendance-table tbody tr>td:first-child{box-shadow:inset 4px 0 var(--result-color,transparent)}.attendance-table tbody tr:hover{filter:brightness(.97)}.type-pill.shop{background:#18803c;color:#fff}.type-pill.gate{background:#2374ab;color:#fff}.type-pill.unknown{background:#d62828;color:#fff}
 @media(max-width:970px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:630px){.upload-grid{grid-template-columns:1fr}.upload-grid .file-control{flex-direction:row;align-items:center;flex-wrap:wrap}}
+.upload-grid .file-list{width:100%;overflow:visible}
+.file-items{display:grid;gap:4px;list-style:none;margin:0;padding:0}
+.file-items li{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding-left:9px;background:#f1f5f4;border-radius:6px;color:#243b41}
+.file-items li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-remove{flex:0 0 34px;min-height:34px;border:0;border-radius:6px;background:transparent;color:#4f6268;font-size:20px;line-height:1}
+.file-remove:hover{background:#ffded8;color:#8b2a1e}
+@media(max-width:630px){.file-remove{flex-basis:44px;min-height:44px}}
 .attendance-table th,.attendance-table td{padding:12px 10px}.attendance-table .person{white-space:normal;min-width:165px;max-width:200px}.attendance-table .plan-label{min-width:125px}.attendance-table .schedule-cell{min-width:230px}
 .attendance-table tbody tr.employee-total{background:#e0edf5;color:#204a65;font-weight:800;--result-color:#2374ab}
 .attendance-table .employee-total td{border-bottom:1px solid #b9d2e1;padding-top:10px;padding-bottom:10px}
