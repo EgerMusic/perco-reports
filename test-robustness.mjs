@@ -14,7 +14,7 @@ const ev=rows=>parseEvents([headers,...rows],'events.xlsx').events;
 const double=ev([event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 18:30:00',W,H),event('01-11-2026 18:35:00',H,O),event('01-11-2026 18:45:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 07:00:00',W,H),event('02-11-2026 07:15:00',H,O)]);
 let r=buildShiftReport(double,plan(),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-01');
 assert.equal(r.rows.length,2,'two working shifts on one calendar date must stay separate');
-assert(r.rows.some(x=>x.status==='Выход вне графика'));
+assert(r.rows.every(x=>x.status==='Вышел в свою смену'&&x.level==='green'));
 assert.equal(duration(aggregateShops(r,'month').rows[0].lunchShop),'2:00');
 const consecutive=ev([event('01-11-2026 18:40:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 06:30:00',W,H),event('02-11-2026 06:35:00',H,O),event('02-11-2026 06:45:00',O,H),event('02-11-2026 06:50:00',H,W),event('02-11-2026 19:00:00',W,H),event('02-11-2026 19:15:00',H,O)]);
 r=buildShiftReport(consecutive,plan(['11','11'],['808080','FFFFFF'],'Ноябрь 2026',['1','2']),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-02');
@@ -49,7 +49,7 @@ const disputed = parseSchedule([...duplicate.slice(0,-1),[, 'Тест И.И.','1
 const combined = mergeSchedules([disputed,plan()]);
 const disputedRow = buildShiftReport(double.slice(0,4),combined,null,'2026-11-01','2026-11-01').rows[0];
 assert.equal(disputedRow.plan.label,'Расхождение графиков');
-assert(disputedRow.comments.some(comment=>comment.includes('«11 (дневная)»') && comment.includes('«от»')));
+assert(disputedRow.comments.some(comment=>comment.includes('«11»') && comment.includes('«от»')));
 assert.equal(disputedRow.needsReview,true);
 assert.notEqual(disputedRow.level,'red','a duplicate with a disputed shift cannot confirm a schedule deviation');
 const separated=[...parseEvents([headers,...[event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 19:00:00',W,H),event('01-11-2026 19:15:00',H,O)]],'part1.xlsx').events,...parseEvents([headers,...[event('03-11-2026 06:40:00',O,H),event('03-11-2026 06:50:00',H,W),event('03-11-2026 19:00:00',W,H),event('03-11-2026 19:15:00',H,O)]],'part3.xlsx').events];

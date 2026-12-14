@@ -45,7 +45,7 @@ function makeReportSheet(tab, rows) {
   const totals = new Map();
   rows.forEach((row, index) => {
     const count = totals.get(row.employeeKey)?.count || 0;
-    totals.set(row.employeeKey, { last:index, count:count + Number(row.worked > 0) });
+    totals.set(row.employeeKey, { last:index, count:count + Number(row.attended) });
   });
   const lines = rows.flatMap((row, index) => {
     const { last, count } = totals.get(row.employeeKey);
@@ -96,7 +96,7 @@ function recalculate() {
   $('summary').innerHTML = [
     [new Set(rows.map(row => row.employeeKey)).size, 'Сотрудников'],
     [rows.length, 'Строк в отчёте'],
-    [rows.filter(row => row.level === 'red').length, 'Смен с отклонениями'],
+    [rows.filter(row => row.level === 'red').length, 'Невыходов на смену'],
     [rows.filter(row => row.needsReview).length, 'Строк для ручного рассмотрения'],
   ].map(([value, label]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join('');
   exportSheets = reportTabs.map(tab => makeReportSheet(tab, tab.factory ? summaryRows : rows.filter(row => row.accounting !== 'factory')));
