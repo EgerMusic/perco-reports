@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parseEvents,parseStamp,duration} from './dist/core.mjs';
-import {parsePresence,parseSchedule,buildShiftReport,aggregateShops,reportCoverage} from './dist/plan.mjs';
+import {parsePresence,mergePresence,parseSchedule,buildShiftReport,aggregateShops,reportCoverage} from './dist/plan.mjs';
 const O='Неконтролируемая территория',H='Территория холдинга',W='Цех №2';
 const header=['Фамилия','Имя','Отчество','Табельный номер','Должность','Подразделение','Дата','Вход','Выход','Присутствие','График работы'];
 const p=(day,entry='',exit='',time='00:00',surname='Заводской',id='0002',dept='Участок')=>[surname,'Петр','Петрович',id,'Рабочий',dept,`${String(day).padStart(2,'0')}-11-2026`,entry,exit,time,'С 07:00 до 19:00'];
@@ -154,9 +154,37 @@ assert.equal(completeGate.last.ts,territoryDay.last.ts,'a complete detailed visi
 const partialShop = buildShiftReport(readDetailed([
   ['03-11-2026 06:55:00',O,H], ['03-11-2026 07:01:00',H,W], ['03-11-2026 19:15:00',H,O],
 ]),null,partialSummary,'2026-11-03','2026-11-03').rows[0];
-assert.equal(partialShop.first.ts,parseStamp('03-11-2026 07:01:00'));
-assert.equal(partialShop.last,null,'do not use the gate exit as a shop exit');
-assert(partialShop.comments.some(c=>c.includes('подтверждают присутствие на заводе')));
+assert.equal(partialShop.first.ts,parseStamp('03-11-2026 06:55:00'));
+assert.equal(partialShop.last.ts,parseStamp('03-11-2026 19:15:00'));
+assert.equal(duration(partialShop.worked),'11:20');
+assert.equal(partialShop.factSource,'Подробные проходы · проходная');
+assert(partialShop.comments.some(c=>c.includes('Отмечен вход в цех в 07:01')));
+
+const batches = mergePresence([
+  parsePresence([header,rowForShopEmployee(3,'06:55','19:15'),rowForShopEmployee(4,'18:40','')],'first.xlsx'),
+  parsePresence([header,rowForShopEmployee(5,'','07:10')],'second.xlsx'),
+  parsePresence([header,rowForShopEmployee(3,'06:55','19:15'),rowForShopEmployee(6,'06:45','19:10')],'third.xlsx'),
+]);
+assert.equal(batches.people.length,1);
+assert.equal(batches.people[0].events.length,6,'overlapping files must not create duplicate gate events');
+const incompleteShop = readDetailed([
+  ['03-11-2026 18:52:00',W,H], // Missing shop entrance.
+  ['04-11-2026 18:55:00',H,W], // Missing shop exit on a night split over two files.
+  ['06-11-2026 06:50:00',H,W], ['06-11-2026 19:00:00',W,H],
+]);
+const fromBatches = buildShiftReport(incompleteShop,null,batches,'2026-11-03','2026-11-06').rows;
+assert.equal(fromBatches.length,3,'show one row per actual shift');
+assert.equal(fromBatches[0].factSource,'Сводка PERCo · проходная');
+assert.equal(duration(fromBatches[0].worked),'11:20');
+assert(fromBatches[0].comments.some(c=>c.includes('Отмечен выход из цеха в 18:52')));
+assert.equal(duration(fromBatches[1].worked),'11:30');
+assert.equal(fromBatches[1].last.fileName,'second.xlsx');
+assert.equal(fromBatches[2].factSource,'Подробные проходы');
+assert.equal(duration(fromBatches[2].worked),'11:10','the complete shop pair has priority');
+
+const incompatibleGate = buildShiftReport(readDetailed([['03-11-2026 20:10:00',H,W]]),null,batches,'2026-11-03','2026-11-03').rows;
+const lateShop = incompatibleGate.find(row=>row.first?.ts===parseStamp('03-11-2026 20:10:00'));
+assert(lateShop && lateShop.last===null && lateShop.worked===null,'do not attach an incompatible gate exit to a shop entrance');
 
 const summaryGap = parsePresence([header,p(1,'07:00','19:15'),p(2),p(3,'07:00','19:15')],'summary-gap.xlsx');
 const gapRow=buildShiftReport([],plan,summaryGap,'2026-11-02','2026-11-02').rows.find(r=>r.id==='2');

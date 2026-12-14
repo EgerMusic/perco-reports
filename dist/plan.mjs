@@ -186,6 +186,23 @@ export function parsePresence(rows, fileName = '') {
   return { people: [...people.values()], fileName, coverage };
 }
 
+export function mergePresence(summaries) {
+  const people = indexPeople(summaries.flatMap(summary => summary.people), p => personKey(p.id, p.name, p.department));
+  const ranges = summaries.map(summary => summary.coverage).filter(Boolean).sort((a,b) => a.start-b.start);
+  return {
+    people: [...people.values()].map(group => {
+      const days = {};
+      for (const person of group) for (const [date, records] of Object.entries(person.days)) {
+        (days[date] ||= []).push(...records);
+      }
+      return { ...group[0], days, templates:new Set(group.flatMap(p => [...p.templates])),
+        events:dedupeEvents(group.flatMap(p => p.events)) };
+    }),
+    coverage: ranges.length ? { start:ranges[0].start, end:Math.max(...ranges.map(range => range.end)) } : null,
+    ranges,
+  };
+}
+
 export function reportCoverage(events, presence) {
   const bounds = events.reduce(({ start, end }, { ts }) => ({ start:Math.min(start, ts), end:Math.max(end, ts) }), { start:Infinity, end:-Infinity });
   if (presence?.coverage) {
@@ -276,6 +293,11 @@ function episodes(events, profileAt) {
   for (const e of events) {
     const profile = profileAt(localDate(e.ts));
     const gateIn = e.from === OUTSIDE;
+    // A standalone shop mark must not absorb the following day's shift.
+    if (current?.missingGate && !gateIn && e.ts - current.events.at(-1).ts > 20 * HOUR) {
+      result.push(current);
+      current = null;
+    }
     if (gateIn) {
       if (current?.events.length) { current.broken = true; result.push(current); }
       current = { ...slotFor(e.ts, profile), events: [], gateIn: e };
@@ -354,6 +376,9 @@ function factOf(eps, date, useGate = false) {
       if (kind !== 'outside') segments.push({ start: a.ts, end: b.ts, zone, kind, a, b });
     }
   }
+  if (useGate && eps.length > 1 && eps.some(ep => !ep.gateIn || !ep.gateOut)) {
+    messages.push('Есть проходы без парной отметки на проходной');
+  }
   const span = first && last && last.ts > first.ts ? last.ts - first.ts : null;
   const startGood = Boolean(first && !exits.some(e => e.ts < first.ts));
   const boundaryGood = Boolean(startGood && last && last.ts > first.ts && !entries.some(e => e.ts > last.ts));
@@ -373,9 +398,38 @@ function factoryFactOf(eps, date) {
   const boundaryGood = Boolean(startGood && last && last.ts > first.ts && !entries.some(e => e.ts > last.ts));
   const messages = [];
   if (eps.some(ep => ep.broken)) messages.push('Повторный вход без выхода');
+  if (eps.length > 1 && eps.some(ep => !ep.gateIn || !ep.gateOut)) messages.push('Есть проходы без парной отметки на проходной');
   if (eps.some(ep => ep.events.at(-1).ts - ep.events[0].ts > 20 * HOUR)) messages.push('Интервал длиннее 20 часов: проверь отметки');
   const gaps = visits.slice(1).map((v, i) => Math.max(0, v.start - visits[i].end)).filter(Boolean);
   return { first, last, span: first && last && last.ts > first.ts ? last.ts - first.ts : null, startGood, boundaryGood, byShop: {}, shopGross: 0, lunchShop: 0, canteen: 0, holding: 0, unknown: 0, other: 0, segments: [], visits, gaps, messages, observed: all.length > 0, all, date, night: eps[0]?.night };
+}
+
+const completeFact = fact => fact.boundaryGood && !fact.messages.length && fact.span != null;
+
+function factsForDate(detail, gate, date, factory) {
+  if (factory) return detail.map(group => ({ group, fact:factoryFactOf(group, date) }));
+  const unmatched = new Set(gate.map(group => ({ group, fact:factoryFactOf(group, date), gateFallback:'summary' })));
+  const shifts = detail.map(group => {
+    const shop = factOf(group, date), hasShop = hasShopMarks(group);
+    const sameSlot = candidate => candidate.group[0].start === group[0].start;
+    const overlaps = ({ fact }) => completeFact(fact) && shop.all.some(e => e.ts >= fact.first.ts && e.ts <= fact.last.ts);
+    const summary = [...unmatched].find(sameSlot) || [...unmatched].find(overlaps);
+    unmatched.delete(summary);
+    if (completeFact(shop)) return { group, fact:shop };
+
+    const detailGate = group.some(ep => ep.gateIn || ep.gateOut) && { group, fact:factOf(group, date, true), gateFallback:'detail' };
+    const usableSummary = summary && completeFact(summary.fact) &&
+      [shop.first, shop.last].every(e => !e || (Math.floor(e.ts / MINUTE) >= Math.floor(summary.fact.first.ts / MINUTE) &&
+        Math.floor(e.ts / MINUTE) <= Math.floor(summary.fact.last.ts / MINUTE)));
+    if (usableSummary && !hasShop) return summary;
+    if (detailGate && completeFact(detailGate.fact)) return { ...detailGate, shopFact:hasShop ? shop : null };
+    if (usableSummary) return { ...summary, shopFact:shop };
+    if (!hasShop) return summary || detailGate || { group, fact:shop };
+    return { group, fact:shop };
+  });
+  // Keep a second separate visit, but do not add another row for an unmatched partial gate mark.
+  for (const candidate of unmatched) if (!detail.length || completeFact(candidate.fact)) shifts.push(candidate);
+  return shifts.sort((a,b) => a.group[0].start - b.group[0].start);
 }
 
 function mergeSummaryPeople(people) {
@@ -402,11 +456,12 @@ function reportPeople(events, schedule, presence) {
   const summaries = indexPeople(mergeSummaryPeople(presence?.people || []));
   const details = indexPeople(detailPeople.values());
   const people = [...detailPeople.values()].map(person => {
-    const variants = originalSummaries.get(identity(person)) || [];
+    const key = identity(person), uniqueDetail = details.get(key).length === 1;
+    const variants = (uniqueDetail ? summaries : originalSummaries).get(key) || [];
     const sameDepartment = variants.filter(p => !person.department || clean(p.department) === clean(person.department));
     // A unique match on both sides can also use K when the department label changed.
-    const matches = variants.length === 1 && details.get(identity(person)).length === 1 ? variants : sameDepartment;
-    return { ...person, matches, ambiguousSummary:variants.length > 0 && (matches.length !== 1 || details.get(identity(person)).length !== 1), factSource:'Подробные проходы' };
+    const matches = variants.length === 1 && uniqueDetail ? variants : sameDepartment;
+    return { ...person, matches, ambiguousSummary:variants.length > 0 && (matches.length !== 1 || !uniqueDetail), factSource:'Подробные проходы' };
   });
   for (const [key, matches] of summaries) {
     if (details.has(key)) continue;
@@ -464,7 +519,7 @@ function coverageNote(start, end, range, date, gapDays) {
   return 'В выгрузке есть разрыв или нет строки сотрудника за одну из дат смены.';
 }
 
-function attendanceResult({ person, plan, day, date, fact, accounting, sourceRange, sourceDays, covers, gateFallback, summaryRecord }) {
+function attendanceResult({ person, plan, day, date, fact, accounting, sourceRange, sourceDays, covers, gateFallback, summaryRecord, shopFact }) {
   const factory = accounting === 'factory';
   const entry = factory ? 'вход на завод' : 'вход в цех';
   const exit = factory ? 'выход с завода' : 'выход из цеха';
@@ -501,7 +556,10 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
     status = fact.first ? 'Был на заводе' : 'Зафиксирован выход с завода';
     level = 'gray';
     const origin = gateFallback === 'summary' ? 'из сводки PERCo' : 'из подробной выгрузки';
-    warn(`За эту смену цеховых отметок нет. Показано время проходной ${origin}.`);
+    const reason = shopFact ? 'По цеху нет подтверждённой пары входа и выхода.' : 'За эту смену цеховых отметок нет.';
+    warn(`${reason} Показано время проходной (АБК) ${origin}.`);
+    if (shopFact?.first) warn(`Отмечен вход в цех в ${moment(shopFact.first.ts, date)}.`);
+    if (shopFact?.last) warn(`Отмечен выход из цеха в ${moment(shopFact.last.ts, date)}.`);
     if (plan.knownOff) {
       const offSchedule = `В месячном графике на ${displayDate(date)} — ${plan.label.toLowerCase()}.`;
       if (gateFallback === 'detail') deviation('Выход вне графика', offSchedule);
@@ -515,9 +573,8 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
   }
 
   const useSummary = factory || gateFallback === 'summary';
-  const covered = !gapDays.length && (useSummary
-    ? checkStart != null && sourceRange && sourceRange.start <= checkStart && sourceRange.end >= checkEnd && sourceDates.every(d => summaryRecord.days[d]?.length) && !issues.length
-    : covers(checkStart, checkEnd));
+  const covered = !gapDays.length && covers(checkStart, checkEnd) &&
+    (!useSummary || sourceDates.every(d => summaryRecord?.days[d]?.length) && !issues.length);
   const explainCoverage = () => coverageNote(checkStart, checkEnd, sourceRange, date, gapDays);
 
   if (!fact.observed) {
@@ -592,15 +649,17 @@ export function buildShiftReport(events, schedule, presence, fromDate, toDate) {
   const throughDate = localDate(coverageEnd);
   if (toDate > throughDate) toDate = throughDate;
   const coverageRanges = [...new Map(events.filter(e=>e.fileCoverage).map(e=>[`${e.fileCoverage.start}|${e.fileCoverage.end}`,e.fileCoverage])).values()].sort((a,b)=>a.start-b.start);
+  const summaryRanges = presence?.ranges || (presence?.coverage ? [presence.coverage] : []);
   const detailedDays = new Set(sorted.map(e => localDate(e.ts)));
   const summaryDays = new Set((presence?.people || []).flatMap(person => person.events.map(e => localDate(e.ts))));
-  const covers = (start,end) => {
-    if(start==null)return false;
-    if(!coverageRanges.length)return detailedStart<=start&&detailedEnd>=end;
+  const rangeCovers = (ranges,start,end) => {
+    if(start==null || end==null)return false;
     let cursor=start;
-    for(const range of coverageRanges){if(range.end<cursor)continue;if(range.start>cursor)return false;cursor=Math.max(cursor,range.end);if(cursor>=end)return true;}
+    for(const range of ranges){if(range.end<cursor)continue;if(range.start>cursor)return false;cursor=Math.max(cursor,range.end);if(cursor>=end)return true;}
     return false;
   };
+  const detailedCovers = (start,end) => rangeCovers(coverageRanges.length ? coverageRanges : [{start:detailedStart,end:detailedEnd}],start,end);
+  const summaryCovers = (start,end) => rangeCovers(summaryRanges,start,end);
   for (const person of people) {
     const accounting = person.summary ? 'factory' : 'shop';
     const sourceRange = person.summary ? presence.coverage : { start:detailedStart, end:detailedEnd };
@@ -626,45 +685,31 @@ export function buildShiftReport(events, schedule, presence, fromDate, toDate) {
     for (const date of [...dates].sort()) {
       if (date < fromDate || date > toDate) continue;
       const detail = primaryGroups.get(date) || [];
-      const gate = summaryGroups.get(date);
-      const summaryFallback = Boolean(gate?.length && !detail.some(hasShopMarks));
-      if (!summaryFallback && !recordedDays.has(date) && (!Number.isFinite(sourceEnd) || date > localDate(sourceEnd))) continue;
+      const gate = summaryGroups.get(date) || [];
+      if (!gate.length && !recordedDays.has(date) && (!Number.isFinite(sourceEnd) || date > localDate(sourceEnd))) continue;
       const day = planDays[date], profile = profileAt(date);
-      const groups = summaryFallback ? gate : detail;
-      const planned = expected(date, day, profile, groups[0]?.[0].night);
-      if (!planned.isWork && !planned.unknownCode && !groups.length && !recordedDays.has(date)) continue;
+      const shifts = factsForDate(detail, gate, date, person.summary);
+      const planned = expected(date, day, profile, shifts[0]?.group[0].night);
+      if (!planned.isWork && !planned.unknownCode && !shifts.length && !recordedDays.has(date)) continue;
       const jobs = [];
-      if (!groups.length) jobs.push({ plan: planned, actual: [] });
-      else if (planned.isWork && groups.length > 1) {
-        const matched = groups.find(es => es[0].night === planned.night);
-        if (matched) jobs.push({ plan: planned, actual: matched });
-        else jobs.push({ plan: planned, actual: [] });
-        for (const actual of groups) if (actual !== matched) jobs.push({ plan: { isWork: false, knownOff: true, label: 'Вне плановой смены', start: null, end: null }, actual });
-      } else for (const actual of groups) jobs.push({ plan: planForActual(date, day, profile, planned, actual), actual });
-      for (const { plan, actual } of jobs) {
-        const summaryFact = Boolean(person.summary || summaryFallback);
-        const detailGate = !summaryFact && actual.some(ep => ep.gateIn || ep.gateOut) && !hasShopMarks(actual);
-        let gateFallback = summaryFallback ? 'summary' : detailGate ? 'detail' : null;
-        let fact = summaryFact ? factoryFactOf(actual, date) : factOf(actual, date, detailGate);
-        if (summaryFallback && actual.length && (!fact.boundaryGood || fact.messages.length)) {
-          const detailGroup = detail.find(group => group[0].start === actual[0].start);
-          if (detailGroup) {
-            const candidate = factOf(detailGroup, date, true);
-            if (candidate.boundaryGood && !candidate.messages.length) {
-              fact = candidate;
-              gateFallback = 'detail';
-            }
-          }
-        }
-        if (gateFallback && (!fact.boundaryGood || fact.messages.length)) fact.span = null;
+      if (!shifts.length) jobs.push({ plan:planned });
+      else if (planned.isWork && shifts.length > 1) {
+        const matched = shifts.find(shift => shift.group[0].night === planned.night);
+        jobs.push({ plan:planned, shift:matched });
+        for (const shift of shifts) if (shift !== matched) jobs.push({ plan: { isWork:false, knownOff:true, label:'Вне плановой смены', start:null, end:null }, shift });
+      } else for (const shift of shifts) jobs.push({ plan:planForActual(date, day, profile, planned, shift.group), shift });
+      for (const { plan, shift } of jobs) {
+        const { group:actual, fact = factOf([], date), gateFallback, shopFact } = shift || {};
+        const summaryFact = Boolean(person.summary || gateFallback === 'summary');
+        if (gateFallback && !completeFact(fact)) fact.span = null;
         const result = attendanceResult({ person, plan, day, date, fact, accounting,
-          sourceRange:summaryFact ? presence.coverage : sourceRange,
-          sourceDays:summaryFact ? summaryDays : detailedDays, covers, gateFallback, summaryRecord });
+          sourceRange:summaryFact ? presence.coverage : sourceRange, sourceDays:summaryFact ? summaryDays : detailedDays,
+          covers:summaryFact ? summaryCovers : detailedCovers, gateFallback, summaryRecord, shopFact });
         const factSource = gateFallback === 'summary' ? 'Сводка PERCo · проходная'
           : gateFallback === 'detail' ? 'Подробные проходы · проходная' : person.factSource;
-        const worked = fact.boundaryGood && !fact.messages.length && fact.span != null ? Math.max(0, fact.span - HOUR) : null;
+        const worked = completeFact(fact) ? Math.max(0, fact.span - HOUR) : null;
         rows.push({ id:person.id, name:person.name, employeeKey:person.key, department:person.department || '', period:date, date,
-          ts:actual[0]?.start ?? plan.start ?? onDate(date), plan, day, profile, accounting,
+          ts:actual?.[0].start ?? plan.start ?? onDate(date), plan, day, profile, accounting,
           factSource, ...fact, worked, ...result,
           planSource:day?.source || '', sources:fact.all.map(e => ref(e.fileName, e.rowNumber, e.sheetName)) });
       }

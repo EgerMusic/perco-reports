@@ -1,11 +1,11 @@
 import { parseEvents, duration, localDate } from './core.mjs';
 import { readWorkbook } from './xlsx.mjs';
-import { parseSchedule, mergeSchedules, parsePresence, buildShiftReport, reportCoverage } from './plan.mjs';
+import { parseSchedule, mergeSchedules, parsePresence, mergePresence, buildShiftReport, reportCoverage } from './plan.mjs';
 import { downloadWorkbook, excelStyle as S } from './export.mjs';
 
 const $ = id => document.getElementById(id);
 const collator = new Intl.Collator('ru', { sensitivity: 'base', numeric: true });
-let rawEvents = [], eventFiles = [], scheduleFiles = [], schedule = null, presence = null, exportSheets = [];
+let rawEvents = [], eventFiles = [], scheduleFiles = [], presenceFiles = [], schedule = null, presence = null, exportSheets = [];
 let defaultStart = '', defaultEnd = '';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const stamp = ts => ts == null ? '—' : new Date(ts).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -129,49 +129,61 @@ function refresh(resetDates = false) {
   defaultEnd = to;
   recalculate();
 }
-$('files').addEventListener('change',async event=>{
-  const selected=[...event.target.files]; if (!selected.length)return;
-  notify('Читаю проходы…'); const errors=[]; let rejected=0;
-  for (const file of selected) try {
-    const result=parseEvents(await readWorkbook(file),file.name); rawEvents.push(...result.events); rejected+=result.rejected.length;
-    eventFiles.push(`${file.name} · ${result.events.length} отметок`);
-  } catch(error){ errors.push(`${file.name}: ${error.message}`); }
-  $('file-list').textContent=eventFiles.join(' / ')||'Файл не выбран'; $('files').value='';
-  try { refresh(); notify([...errors,rejected?`Некорректных строк: ${rejected}`:''].filter(Boolean).join(' ')); } catch(error){notify(error.message);}
-});
-$('schedule-file').addEventListener('change',async event=>{
-  const input = event.target, files = [...input.files];
-  if (!files.length) return;
-  const previous = scheduleFiles, added = [], errors = [];
-  input.disabled = true;
-  notify('Читаю месячные графики…');
-  try {
-    for (const file of files) {
-      try { added.push(parseSchedule(await readWorkbook(file, 'schedule'), file.name)); }
-      catch(error) { errors.push(`${file.name}: ${error.message}`); }
+function loadFiles({ inputId, labelId, type, message, current, parse, append, resetDates }) {
+  $(inputId).addEventListener('change',async event=>{
+    const input = event.target, files = [...input.files];
+    if (!files.length) return;
+    const previous = current(), added = [], errors = [];
+    input.disabled = true;
+    notify(message);
+    try {
+      for (const file of files) {
+        try { added.push({ name:file.name, data:parse(await readWorkbook(file, type), file.name) }); }
+        catch(error) { errors.push(`${file.name}: ${error.message}`); }
+      }
+      if (previous !== current()) return;
+      if (added.length) {
+        const updated = [...previous, ...added];
+        errors.push(...append(updated, added));
+        const filenames = updated.map(file => file.name).join(' / ');
+        $(labelId).textContent = filenames;
+        $(labelId).title = filenames;
+        refresh(resetDates);
+      }
+      notify(errors.join(' '));
+    } catch(error) { notify(error.message); }
+    finally {
+      input.value = '';
+      input.disabled = false;
     }
-    if (previous !== scheduleFiles) return;
-    if (added.length) {
-      const updated = [...previous, ...added];
-      schedule = mergeSchedules(updated);
-      scheduleFiles = updated;
-      const filenames = updated.map(file => file.fileName).join(' / ');
-      $('schedule-label').textContent = filenames;
-      $('schedule-label').title = filenames;
-      refresh(true);
-    }
-    if (schedule?.warnings.length) errors.push(`Замечаний в графиках — ${schedule.warnings.length}. Подробности в строках отчёта.`);
-    notify(errors.join(' '));
-  } catch(error) { notify(error.message); }
-  finally { input.value = ''; input.disabled = false; }
+  });
+}
+
+loadFiles({
+  inputId:'files', labelId:'file-list', type:'events', message:'Читаю проходы…', current:()=>eventFiles, parse:parseEvents,
+  append(updated, added) {
+    rawEvents = [...rawEvents, ...added.flatMap(file => file.data.events)];
+    eventFiles = updated;
+    const invalid = added.reduce((sum,file) => sum + file.data.rejected.length, 0);
+    return invalid ? [`Некорректных строк — ${invalid}.`] : [];
+  },
 });
-$('presence-file').addEventListener('change',async event=>{
-  const file=event.target.files[0];if(!file)return;notify('Читаю файл…');
-  try {
-    presence=parsePresence(await readWorkbook(file,'presence'),file.name);
-    $('presence-label').textContent=`${file.name} · ${presence.people.length} сотрудников`;
-    refresh();notify('');
-  } catch(error) {notify(error.message);} finally {event.target.value='';}
+loadFiles({
+  inputId:'schedule-file', labelId:'schedule-label', type:'schedule', message:'Читаю месячные графики…',
+  current:()=>scheduleFiles, parse:parseSchedule, resetDates:true,
+  append(updated) {
+    schedule = mergeSchedules(updated.map(file => file.data));
+    scheduleFiles = updated;
+    return schedule.warnings.length ? [`Замечаний в графиках — ${schedule.warnings.length}. Подробности в строках отчёта.`] : [];
+  },
+});
+loadFiles({
+  inputId:'presence-file', labelId:'presence-label', type:'presence', message:'Читаю сводки…', current:()=>presenceFiles, parse:parsePresence,
+  append(updated) {
+    presence = mergePresence(updated.map(file => file.data));
+    presenceFiles = updated;
+    return [];
+  },
 });
 for (const id of ['calculate','sort']) $(id).addEventListener(id==='calculate'?'click':'change',()=>{try{recalculate();notify('');}catch(error){notify(error.message);}});
 $('export-all').addEventListener('click',async()=>{try{recalculate();await downloadWorkbook(exportSheets,`PERCo_${$('from-date').value}_${$('to-date').value}.xlsx`);}catch(error){notify(`Не удалось создать Excel: ${error.message}`);}});
@@ -181,10 +193,11 @@ document.querySelectorAll('.tab').forEach(tab=>tab.addEventListener('click',()=>
 }));
 $('clear-data').addEventListener('click',()=>{
   if(!confirm('Удалить загруженные данные?'))return;
-  rawEvents=[];eventFiles=[];scheduleFiles=[];schedule=null;presence=null;exportSheets=[];defaultStart='';defaultEnd='';
+  rawEvents=[];eventFiles=[];scheduleFiles=[];presenceFiles=[];schedule=null;presence=null;exportSheets=[];defaultStart='';defaultEnd='';
   $('workspace').hidden=true;$('clear-data').hidden=true;
-  for(const id of ['file-list','presence-label'])$(id).textContent='Файл не выбран';
-  $('schedule-label').textContent='Файлы не выбраны';
-  $('schedule-label').removeAttribute('title');
+  for (const id of ['file-list','schedule-label','presence-label']) {
+    $(id).textContent = 'Файлы не выбраны';
+    $(id).removeAttribute('title');
+  }
   $('from-date').value='';$('to-date').value='';$('from-date').max='';$('to-date').max='';notify('Данные удалены.');
 });
