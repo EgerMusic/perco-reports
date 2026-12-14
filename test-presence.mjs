@@ -86,7 +86,7 @@ const exitOnly = parsePresence([header,p(1,'','07:10','07:10')]);
 const firstDay = buildShiftReport([],null,exitOnly,'2026-11-01','2026-11-01').rows[0];
 assert.equal(firstDay.date,'2026-11-01');
 assert.equal(firstDay.first,null);
-assert(firstDay.last && firstDay.level!=='red','keep the known exit, with a missing entry');
+assert(firstDay.last && firstDay.level==='amber','keep the known exit, with a missing entry');
 
 const rowForShopEmployee = (day, entry, exit) => {
   const row = p(day,entry,exit,'00:00','Цехов','1','Цех №2');
@@ -142,8 +142,8 @@ assert(offScheduleGate.comments.some(c=>c.includes('выходной')));
 assert.equal(offScheduleGate.first.ts,territoryDay.first.ts);
 assert.equal(territoryNight.date,'2026-11-04');
 assert.equal(territoryNight.last.ts,parseStamp('05-11-2026 07:15:00'));
-assert.equal(openTerritory.status,'Был на работе');
-assert.equal(openTerritory.level,'green');
+assert.equal(openTerritory.status,'Неполные отметки');
+assert.equal(openTerritory.level,'amber');
 assert.equal(openTerritory.last,null);
 assert.equal(openTerritory.span,null);
 
@@ -162,8 +162,8 @@ assert.equal(secondShopShift.factSource,'Подробные проходы');
 assert.equal(buildShiftReport(transportEvents,null,null,'2026-11-01','2026-11-02').rows.length,0,'bus passes alone do not prove attendance');
 
 const isolatedDetailedExit = buildShiftReport(readDetailed([['05-11-2026 07:15:00',H,O]]),null,null,'2026-11-05','2026-11-05').rows[0];
-assert.equal(isolatedDetailedExit.status,'Был на работе');
-assert.equal(isolatedDetailedExit.level,'green');
+assert.equal(isolatedDetailedExit.status,'Неполные отметки');
+assert.equal(isolatedDetailedExit.level,'amber');
 assert.equal(isolatedDetailedExit.first,null);
 assert.equal(isolatedDetailedExit.span,null);
 

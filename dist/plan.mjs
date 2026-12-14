@@ -561,16 +561,22 @@ function coverageNote(start, end, range, date, gapDays) {
   return 'В выгрузке есть разрыв или нет строки сотрудника за одну из дат смены.';
 }
 
-function attendanceResult({ person, plan, day, date, fact, accounting, sourceRange, sourceDays, covers, gateFallback, summaryRecord, shopFact }) {
+function attendanceResult({ person, plan, day, date, fact, complete, accounting, sourceRange, sourceDays, covers, gateFallback, summaryRecord, shopFact }) {
   const factory = accounting === 'factory';
   const entry = factory ? 'вход на завод' : 'вход в цех';
   const exit = factory ? 'выход с завода' : 'выход из цеха';
   const comments = [];
   const attended = Boolean(fact.first || fact.last || fact.all.some(e => (e.from === OUTSIDE) !== (e.to === OUTSIDE)));
-  let needsReview = false;
-  let level = attended ? 'green' : 'gray';
   const assigned = plan.isWork && !person.matchConflict;
-  let status = attended ? assigned ? 'Вышел в свою смену' : 'Был на работе' : 'Недостаточно данных';
+  let needsReview = attended && !complete;
+  let level = 'gray', status = 'Недостаточно данных';
+  if (complete) {
+    level = 'green';
+    status = assigned ? 'Вышел в свою смену' : 'Был на работе';
+  } else if (attended) {
+    level = 'amber';
+    status = fact.first && fact.last ? 'Спорные отметки' : 'Неполные отметки';
+  }
   const warn = message => {
     if (message) comments.push(message);
     needsReview = true;
@@ -735,7 +741,7 @@ export function buildShiftReport(events, schedule, presence, fromDate, toDate) {
         const summaryFact = Boolean(person.summary || gateFallback === 'summary');
         const complete = person.summary || gateFallback ? completeGateFact(fact) : completeShopFact(fact);
         if (gateFallback && !complete) fact.span = null;
-        const result = attendanceResult({ person, plan, day, date, fact, accounting,
+        const result = attendanceResult({ person, plan, day, date, fact, complete, accounting,
           sourceRange:summaryFact ? presence.coverage : sourceRange, sourceDays:summaryFact ? summaryDays : detailedDays,
           covers:summaryFact ? summaryCovers : detailedCovers, gateFallback, summaryRecord, shopFact });
         const factSource = gateFallback === 'summary' ? 'Сводка PERCo · проходная'

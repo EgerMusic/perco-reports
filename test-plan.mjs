@@ -42,6 +42,7 @@ assert.equal(duration(r.worked),'10:50','an absence before entering the shop is 
 const missingGateExit = [...complete.slice(0,3),...events([event('02-11-2026 06:30:00',O,H)])];
 r=buildShiftReport(missingGateExit,schedule(),null,'2026-11-01','2026-11-01').rows[0];
 assert.equal(duration(r.worked),'10:50','an unclosed factory visit does not discard a complete shop pair');
+assert.equal(r.level,'green','a complete pair from the shop is enough despite a missing gate exit');
 assert(r.comments.some(c=>c.includes('нет отметки выхода с завода')));
 assert(r.needsReview);
 
@@ -90,7 +91,10 @@ const missingDay=capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-04');
 assert.equal(missingDay.level,'gray','a calendar day with no events inside a single file is not an absence');
 assert(missingDay.comments.some(c=>c.includes('нет ни одной отметки за 04.11.2026')));
 assert(missingDay.comments.includes('Нужно ручное рассмотрение.'));
-assert.equal(capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-11').level,'green','an entry alone confirms attendance');
+const entryOnly = capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-11');
+assert.equal(entryOnly.level,'amber','an entry alone gives a partial attendance record');
+assert.equal(entryOnly.status,'Неполные отметки');
+assert.equal(entryOnly.attended,true);
 assert.equal(buildShiftReport([],monthPlan,null,'2026-11-01','2026-11-30').rows.length,0,'plan alone must not generate future absences');
 assert.equal(buildShiftReport(coveredEvents,monthPlan,null,'2026-11-12','2026-11-30').rows.length,0);
 const conflicting=structuredClone(monthPlan);conflicting.people[0].conflict='Повтор табельного номера';
@@ -149,12 +153,18 @@ const blueRoster = mergeSchedules([schedule('11','DCE6F2')]);
 const blueRosterNight = buildShiftReport(nightInsteadOfDay,blueRoster,null,'2026-11-01','2026-11-01').rows[0];
 assert.equal(blueRosterNight.level,'green');
 assert(!blueRosterNight.comments.some(c=>c.includes('по факту ночная')));
-assert.equal(buildShiftReport(events([event('01-11-2026 07:10:00',W,H)]),null,null,'2026-11-01','2026-11-01').rows[0].level,'green');
+assert.equal(buildShiftReport(events([event('01-11-2026 07:10:00',W,H)]),null,null,'2026-11-01','2026-11-01').rows[0].level,'amber');
 const separatedMarks = events([event('01-11-2026 06:50:00',O,H),event('02-11-2026 18:50:00',W,H)]);
 const separatedAttendance = buildShiftReport(separatedMarks,null,null,'2026-11-01','2026-11-02').rows;
 assert.deepEqual(separatedAttendance.map(row=>[row.date,row.level,row.worked]),[
-  ['2026-11-01','green',null],['2026-11-02','green',null],
+  ['2026-11-01','amber',null],['2026-11-02','amber',null],
 ]);
+// Put the extra exit before the first shop entry, leaving no complete gate pair to use.
+const preexistingExit = [...complete.slice(0,1),...events([event('01-11-2026 06:55:00',W,H)]),...complete.slice(1,3)];
+r=buildShiftReport(preexistingExit,null,null,'2026-11-01','2026-11-01').rows[0];
+assert.equal(r.level,'amber');
+assert.equal(r.status,'Спорные отметки');
+assert.equal(r.worked,null);
 const shortVisit = events([event('01-11-2026 06:50:00',H,W),event('01-11-2026 07:20:00',W,H)]);
 assert.equal(buildShiftReport(shortVisit,rotatingRoster,null,'2026-11-01','2026-11-01').rows[0].worked,0);
 assert.equal(buildShiftReport(partial,rotatingRoster,null,'2026-11-01','2026-11-01').rows[0].worked,null);
