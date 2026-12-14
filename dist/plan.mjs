@@ -1,4 +1,4 @@
-import { normalizeId, personKey, dedupeEvents, parseStamp, localDate, periodKey, OUTSIDE, HOLDING } from './core.mjs';
+import { normalizeId, personKey, scheduleHeader, dedupeEvents, parseStamp, localDate, periodKey, OUTSIDE, HOLDING } from './core.mjs';
 
 const HOUR = 3600000, MINUTE = 60000;
 const clean = s => String(s ?? '').trim().toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/\s+/g, ' ');
@@ -51,8 +51,9 @@ export function parseSchedule(rows, fileName = '') {
   const people = [], warnings = [];
   rows.forEach((row, ri) => {
     const values = row.map(v => String(v ?? '').trim());
-    if (values.includes('ФИО') && values.some(v => /^Таб\./i.test(v))) {
-      columns = { name: values.indexOf('ФИО'), id: values.findIndex(v => /^Таб\./i.test(v)), days: values.map((v, i) => ({ day: Number(v), i })).filter(x => Number.isInteger(x.day) && x.day >= 1 && x.day <= 31) };
+    const header = scheduleHeader(values);
+    if (header) {
+      columns = { ...header, days: values.map((v, i) => ({ day:Number(v), i })).filter(x => Number.isInteger(x.day) && x.day >= 1 && x.day <= 31) };
       if (!columns.days.length) throw new Error('В месячном графике не найдены столбцы с числами дней 1–31.');
       return;
     }
@@ -73,19 +74,20 @@ export function parseSchedule(rows, fileName = '') {
     people.push({ id, name, short: shortName(name), days, source: rowRef(rows, fileName, ri) });
   });
   if (!people.length) throw new Error('В месячном графике не найдены сотрудники.');
-  const uniquePeople = new Set();
-  for (const p of people) {
-    const key = `${p.id}|${p.short}`;
-    if (uniquePeople.has(key)) throw new Error(`Повтор сотрудника ${p.name}, таб. № ${p.id} в месячном графике: уберите дублирующую строку или уточните ФИО.`);
-    uniquePeople.add(key);
+  const duplicateGroups = [...indexPeople(people).values()].filter(group => group.length > 1);
+  for (const group of duplicateGroups) {
+    const warning = `Повтор сотрудника в месячном графике. Проверьте записи для таб. № ${group[0].id} (${group.map(person => person.source).join(' / ')}).`;
+    for (const person of group) person.duplicateWarnings = [warning];
+    warnings.push(warning);
   }
-  const ids = new Map();
-  for (const p of people) { if (!ids.has(p.id)) ids.set(p.id, []); ids.get(p.id).push(p); }
-  for (const list of ids.values()) if (list.length > 1) for (const p of list) {
+  const ids = indexPeople(people, p => p.id);
+  for (const list of ids.values()) if (new Set(list.map(identity)).size > 1) for (const p of list) {
     p.conflict = 'Повтор табельного номера в месячном графике';
     warnings.push(`${p.name}: ${p.conflict} (${p.source})`);
   }
-  return { people, year, month, fileName, warnings };
+  const schedule = { people, year, month, fileName, warnings };
+  if (!duplicateGroups.length) return schedule;
+  return { ...schedule, ...mergeSchedules([schedule]) };
 }
 
 export function mergeSchedules(schedules) {
@@ -95,21 +97,27 @@ export function mergeSchedules(schedules) {
   for (const schedule of schedules) for (const person of schedule.people) {
     const key = identity(person);
     if (!peopleByIdentity.has(key)) {
-      peopleByIdentity.set(key, { ...person, days: {}, dayChoices: new Map(), fullNames: new Set() });
+      peopleByIdentity.set(key, { ...person, days:{}, dayChoices:new Map(), fullNames:new Set(), duplicateWarnings:new Set() });
     }
     const merged = peopleByIdentity.get(key);
+    merged.conflict ||= person.conflict;
+    for (const warning of person.duplicateWarnings || []) merged.duplicateWarnings.add(warning);
     const fullName = clean(person.name).split(' ').slice(1).filter(part => /^\p{L}{2,}$/u.test(part)).length >= 2;
     if (fullName) merged.fullNames.add(clean(person.name));
     for (const [date, day] of Object.entries(person.days)) {
       if (!merged.dayChoices.has(date)) merged.dayChoices.set(date, new Map());
       const choices = merged.dayChoices.get(date);
-      const shift = Number(day.code) === 11 ? day.knownColor ? day.night ? 'ночная' : 'дневная' : 'цвет не распознан' : '';
-      const value = shift ? `${day.code} (${shift})` : day.code;
-      if (!choices.has(value)) choices.set(value, { day, sources: new Set() });
-      choices.get(value).sources.add(day.source);
+      for (const alternative of day.alternatives || [day]) {
+        const shift = Number(alternative.code) === 11
+          ? alternative.knownColor ? alternative.night ? 'ночная' : 'дневная' : 'цвет не распознан'
+          : '';
+        const value = shift ? `${alternative.code} (${shift})` : alternative.code;
+        if (!choices.has(value)) choices.set(value, { day:alternative, sources:new Set() });
+        for (const source of alternative.source.split('\n')) choices.get(value).sources.add(source);
+      }
     }
   }
-  const people = [...peopleByIdentity.values()].map(({dayChoices, fullNames, ...person}) => {
+  const people = [...peopleByIdentity.values()].map(({dayChoices, fullNames, duplicateWarnings, ...person}) => {
     if (fullNames.size > 1) {
       person.conflict = `Для таб. № ${person.id} в месячных графиках указаны разные полные ФИО с одинаковыми инициалами.`;
       warnings.add(person.conflict);
@@ -123,11 +131,12 @@ export function mergeSchedules(schedules) {
       } else {
         const variants = [...choices].map(([value, choice]) => `«${value}» (${[...choice.sources].join(', ')})`);
         const conflict = `На ${displayDate(date)} месячные графики расходятся. ${variants.join(' / ')}.`;
-        person.days[date] = { code:'', conflict, source };
+        const alternatives = [...choices.values()].map(choice => ({ ...choice.day, source:[...choice.sources].join('\n') }));
+        person.days[date] = { code:'', conflict, source, alternatives };
         warnings.add(`${person.name}. ${conflict}`);
       }
     }
-    return person;
+    return { ...person, duplicateWarnings:[...duplicateWarnings] };
   });
   for (const group of indexPeople(people, p => p.id).values()) if (group.length > 1) {
     for (const person of group) {
@@ -534,6 +543,8 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
   const deviation = (label, message) => {
     level = 'red'; status = label; comments.push(message);
   };
+  const duplicateWarnings = person.plan?.duplicateWarnings || [];
+  for (const warning of duplicateWarnings) warn(warning);
   if (person.matchConflict) warn(person.matchConflict);
   if (person.numberWarning) warn(person.numberWarning);
   if (plan.conflict) warn(plan.conflict);
@@ -580,7 +591,8 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
   if (!fact.observed) {
     const positive = summaryRows.find(r => r.hasPresence);
     const gateMarked = !factory && person.matches.some(p => p.events.some(e => checkStart != null && e.ts >= checkStart - 3 * HOUR && e.ts <= checkEnd + 3 * HOUR));
-    const eligible = (person.events.length || person.summary?.days[date]?.length) && !person.matchConflict && !person.ambiguousSummary && !issues.length && (!plan.conflict || plan.hoursConflict);
+    const eligible = (person.events.length || person.summary?.days[date]?.length) && !duplicateWarnings.length &&
+      !person.matchConflict && !person.ambiguousSummary && !issues.length && (!plan.conflict || plan.hoursConflict);
     const missing = plan.isWork && covered && eligible && !positive && !gateMarked;
     if (plan.isWork) {
       const window = plan.monthlyWindow || (plan.start != null ? plan : null);

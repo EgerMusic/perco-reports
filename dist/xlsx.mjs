@@ -1,3 +1,5 @@
+import { scheduleHeader } from './core.mjs';
+
 function children(node, name) { return [...(node?.children || [])].filter(x => x.localName === name); }
 function descendants(node, name) { return [...(node?.getElementsByTagName('*') || [])].filter(x => x.localName === name); }
 function xml(text) {
@@ -53,7 +55,7 @@ function inRange(ref, range) {
 function workbookRows(type) {
   const result = [], cellStyles = [], rowSources = [], matchedSheets = [];
   const headers = {
-    schedule: row => row.includes('ФИО') && row.some(cell => /^Таб\./i.test(cell)),
+    schedule: scheduleHeader,
     presence: row => ['Табельный номер', 'График работы', 'Вход'].every(cell => row.includes(cell)),
     events: row => ['Табельный номер', 'Выход из', 'Вход в'].every(cell => row.includes(cell)),
   };

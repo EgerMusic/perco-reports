@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parseEvents,parseStamp,duration,normalizeId} from './dist/core.mjs';
-import {parseSchedule,parsePresence,buildShiftReport,aggregateShops} from './dist/plan.mjs';
+import {parseSchedule,mergeSchedules,parsePresence,buildShiftReport,aggregateShops} from './dist/plan.mjs';
 const O='Неконтролируемая территория',H='Территория холдинга',W='Цех №2';
 const headers=['Фамилия','Имя','Отчество','Табельный номер','Дата','Выход из','Вход в','Подразделение'];
 const event=(ts,from,to)=>['Тест','Иван','Иванович','1',ts,from,to,'Цех №2'];
@@ -31,8 +31,27 @@ assert.equal(paddedEvents.length,1,'trim header whitespace consistently');
 assert.equal(plan(['11'],['FFFFFF'],'Декабрь 2027',['31']).people[0].days['2027-12-31'].code,'11');
 assert.equal(Object.keys(plan(['11','11'],['FFFFFF','FFFFFF'],'Февраль 2028',['28','29']).people[0].days).length,2);
 assert.equal(Object.keys(plan(['11','11'],['FFFFFF','FFFFFF'],'Февраль 2027',['28','29']).people[0].days).length,1);
-const duplicate=[['Ноябрь 2026'],['ФИО','Таб. №','1'],['Тест И.И.','1','11'],['Тест И.И.','1','11']];
-assert.throws(()=>parseSchedule(duplicate),/повтор/i,'same planned person cannot cause double counting');
+const duplicate = [
+  ['Ноябрь 2026'], [' Ф.И.О. ','Табельный номер','1'], ['Тест И.И.','1','11'],
+  [, 'ФИО','табельный  номер','1'], [, 'Тест И.И.','1','11'],
+];
+const repeated = parseSchedule(duplicate, 'duplicate.xlsx');
+assert.equal(repeated.people.length,1,'merge repeated employee rows with the same shift');
+assert(repeated.warnings.some(warning=>/строка 3.*строка 5/.test(warning)));
+assert.equal(repeated.people[0].days['2026-11-01'].code,'11');
+const repeatedReport = buildShiftReport(double.slice(0,4),mergeSchedules([repeated]),null,'2026-11-01','2026-11-01').rows;
+assert.equal(repeatedReport.length,1);
+assert(repeatedReport[0].comments.some(comment=>comment.includes('Повтор сотрудника')));
+assert(repeatedReport[0].comments.includes('Нужно ручное рассмотрение.'));
+assert.equal(duration(repeatedReport[0].worked),'10:40','the duplicate roster must not remove confirmed hours');
+
+const disputed = parseSchedule([...duplicate.slice(0,-1),[, 'Тест И.И.','1','от']], 'disputed.xlsx');
+const combined = mergeSchedules([disputed,plan()]);
+const disputedRow = buildShiftReport(double.slice(0,4),combined,null,'2026-11-01','2026-11-01').rows[0];
+assert.equal(disputedRow.plan.label,'Расхождение графиков');
+assert(disputedRow.comments.some(comment=>comment.includes('«11 (дневная)»') && comment.includes('«от»')));
+assert.equal(disputedRow.needsReview,true);
+assert.notEqual(disputedRow.level,'red','a duplicate with a disputed shift cannot confirm a schedule deviation');
 const separated=[...parseEvents([headers,...[event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 19:00:00',W,H),event('01-11-2026 19:15:00',H,O)]],'part1.xlsx').events,...parseEvents([headers,...[event('03-11-2026 06:40:00',O,H),event('03-11-2026 06:50:00',H,W),event('03-11-2026 19:00:00',W,H),event('03-11-2026 19:15:00',H,O)]],'part3.xlsx').events];
 const uncovered=buildShiftReport(separated,plan(['11'],['FFFFFF'],'Ноябрь 2026',['2']),presence('С 07:00 до 19:00'),'2026-11-02','2026-11-02').rows[0];
 assert.equal(uncovered.status,'Недостаточно данных','a gap between uploaded files must not become absence');
