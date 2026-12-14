@@ -45,6 +45,15 @@ assert(repeatedReport[0].comments.some(comment=>comment.includes('Повтор �
 assert(repeatedReport[0].comments.includes('Нужно ручное рассмотрение.'));
 assert.equal(duration(repeatedReport[0].worked),'10:40','the duplicate roster must not remove confirmed hours');
 
+const sharedNumber = mergeSchedules([parseSchedule([
+  ['Ноябрь 2026'], ['ФИО','Табельный номер','1'], ['Тест И.И.','001','11'], ['Дубов В.В.','1','11'],
+], 'shared-number.xlsx')]);
+assert.equal(sharedNumber.people.length,2);
+assert.equal(sharedNumber.warnings.length,1);
+assert(sharedNumber.warnings[0].includes('№ 1'));
+assert.match(sharedNumber.warnings[0],/Тест И\.И\..*строка 3.*Дубов В\.В\..*строка 4/);
+assert(sharedNumber.people.every(person => person.conflict === sharedNumber.warnings[0]));
+
 const disputed = parseSchedule([...duplicate.slice(0,-1),[, 'Тест И.И.','1','от']], 'disputed.xlsx');
 const combined = mergeSchedules([disputed,plan()]);
 const disputedRow = buildShiftReport(double.slice(0,4),combined,null,'2026-11-01','2026-11-01').rows[0];

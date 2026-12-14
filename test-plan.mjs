@@ -32,7 +32,18 @@ assert.equal(buildShiftReport(night,schedule('11','808080',['30']),null,'2026-12
 const reentries=events([event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 12:00:00',W,H),event('01-11-2026 12:10:00',H,O),event('01-11-2026 13:10:00',O,H),event('01-11-2026 13:20:00',H,W),event('01-11-2026 19:00:00',W,H),event('01-11-2026 19:10:00',H,O)]);
 let report=buildShiftReport(reentries,schedule(),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-01');
 r=report.rows[0];assert.equal(report.rows.length,1);assert.equal(duration(r.span),'12:10');assert.equal(duration(r.shopGross),'10:50');assert.equal(duration(r.lunchShop),'1:00');assert.equal(duration(r.gaps[0]),'1:00');
+assert.equal(duration(r.worked),'10:10','subtract an absence inside the shop span as well as lunch');
 assert.equal(duration(aggregateShops(report,'month').rows[0].lunchShop),'1:00');
+const beforeShop = [...events([event('01-11-2026 06:10:00',O,H),event('01-11-2026 06:15:00',H,O)]),...complete];
+r=buildShiftReport(beforeShop,schedule(),null,'2026-11-01','2026-11-01').rows[0];
+assert.equal(duration(r.gaps[0]),'0:15');
+assert.equal(duration(r.worked),'10:50','an absence before entering the shop is already outside the time span');
+
+const missingGateExit = [...complete.slice(0,3),...events([event('02-11-2026 06:30:00',O,H)])];
+r=buildShiftReport(missingGateExit,schedule(),null,'2026-11-01','2026-11-01').rows[0];
+assert.equal(duration(r.worked),'10:50','an unclosed factory visit does not discard a complete shop pair');
+assert(r.comments.some(c=>c.includes('нет отметки выхода с завода')));
+assert(r.needsReview);
 
 const partial=complete.slice(0,2);
 r=buildShiftReport(partial,schedule(),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-01').rows[0];
@@ -40,6 +51,7 @@ assert.equal(r.last,null);assert(!r.comments.some(c=>c.startsWith('Ранний 
 
 r=buildShiftReport(complete,schedule('11','808080'),presence('С 07:00 до 16:00'),'2026-11-01','2026-11-01').rows[0];
 assert.equal(new Date(r.plan.start).getHours(),7);assert.equal(new Date(r.plan.end).getHours(),16);assert(r.comments.some(c=>c.includes('12 ч с обедом') && c.includes('07:00–16:00, 9 ч')));
+assert(!r.comments.some(c=>c.startsWith('Поздний вход') || c.startsWith('Ранний выход')),'conflicting shift hours require manual review');
 r=buildShiftReport(complete,schedule('8'),presence('С 08:00 до 17:00'),'2026-11-01','2026-11-01').rows[0];
 assert.equal(new Date(r.plan.start).getHours(),8);assert.equal(new Date(r.plan.end).getHours(),17);
 

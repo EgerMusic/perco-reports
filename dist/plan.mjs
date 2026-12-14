@@ -1,6 +1,8 @@
 import { normalizeId, personKey, scheduleHeader, dedupeEvents, parseStamp, localDate, periodKey, OUTSIDE, HOLDING } from './core.mjs';
 
 const HOUR = 3600000, MINUTE = 60000;
+const NUMBER_CONFLICT = 'Повтор табельного номера № ';
+const MISSING_GATE_EXIT = 'До следующего входа через АБК нет отметки выхода с завода.';
 const clean = s => String(s ?? '').trim().toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/\s+/g, ' ');
 export function shortName(name) {
   const parts = clean(name).split(/\s+/), surname = parts.shift() || '';
@@ -15,6 +17,8 @@ const isShop = z => /^цех(?:\s|$)/i.test(z);
 const hasShopMarks = group => group.some(ep => ep.events.some(e => isShop(e.from) || isShop(e.to)));
 const normZone = z => z === 'Гостевой' ? HOLDING : z;
 const kindOf = z => isShop(z) ? 'shop' : /столов/i.test(z) ? 'canteen' : normZone(z) === HOLDING ? 'holding' : z === OUTSIDE ? 'outside' : 'other';
+const isTransport = zone => /^(?:автобус|higer|youtong|yutong)(?:[\s№-]|$)/iu.test(zone);
+const isTransportPass = ({ from, to }) => (from === OUTSIDE && isTransport(to)) || (to === OUTSIDE && isTransport(from));
 const displayDate = date => date.split('-').reverse().join('.');
 const clock = ts => new Date(ts).toTimeString().slice(0, 5);
 const moment = (ts, date) => `${localDate(ts) === date ? '' : `${displayDate(localDate(ts))} `}${clock(ts)}`;
@@ -30,6 +34,18 @@ function indexPeople(people, keyOf = identity) {
     index.get(key).push(person);
   }
   return index;
+}
+
+function flagSharedNumbers(people, warnings) {
+  for (const [id, group] of indexPeople(people, p => p.id)) {
+    if (new Set(group.map(identity)).size < 2) continue;
+    const records = group.map(person => `${person.name} (${person.source})`);
+    const warning = `${NUMBER_CONFLICT}${id} в месячных графиках. Проверьте записи ${records.join(' / ')}.`;
+    for (const person of group) {
+      if (!person.conflict || person.conflict.startsWith(NUMBER_CONFLICT)) person.conflict = warning;
+    }
+    warnings.add(warning);
+  }
 }
 
 function plannedNight(style) {
@@ -58,7 +74,7 @@ export function parseSchedule(rows, fileName = '') {
     }
   }
   let columns = null;
-  const people = [], warnings = [];
+  const people = [], warnings = new Set();
   rows.forEach((row, ri) => {
     const values = row.map(v => String(v ?? '').trim());
     const header = scheduleHeader(values);
@@ -87,14 +103,10 @@ export function parseSchedule(rows, fileName = '') {
   for (const group of duplicateGroups) {
     const warning = `Повтор сотрудника в месячном графике. Проверьте записи для таб. № ${group[0].id} (${group.map(person => person.source).join(' / ')}).`;
     for (const person of group) person.duplicateWarnings = [warning];
-    warnings.push(warning);
+    warnings.add(warning);
   }
-  const ids = indexPeople(people, p => p.id);
-  for (const list of ids.values()) if (new Set(list.map(identity)).size > 1) for (const p of list) {
-    p.conflict = 'Повтор табельного номера в месячном графике';
-    warnings.push(`${p.name}: ${p.conflict} (${p.source})`);
-  }
-  const schedule = { people, year, month, fileName, warnings };
+  flagSharedNumbers(people, warnings);
+  const schedule = { people, year, month, fileName, warnings:[...warnings] };
   if (!duplicateGroups.length) return schedule;
   return { ...schedule, ...mergeSchedules([schedule]) };
 }
@@ -102,7 +114,7 @@ export function parseSchedule(rows, fileName = '') {
 export function mergeSchedules(schedules) {
   if (!schedules.length) return null;
   const peopleByIdentity = new Map();
-  const warnings = new Set(schedules.flatMap(s => s.warnings));
+  const warnings = new Set(schedules.flatMap(s => s.warnings).filter(warning => !warning.startsWith(NUMBER_CONFLICT)));
   for (const schedule of schedules) for (const person of schedule.people) {
     const key = identity(person);
     if (!peopleByIdentity.has(key)) {
@@ -148,12 +160,7 @@ export function mergeSchedules(schedules) {
     }
     return { ...person, duplicateWarnings:[...duplicateWarnings] };
   });
-  for (const group of indexPeople(people, p => p.id).values()) if (group.length > 1) {
-    for (const person of group) {
-      person.conflict ||= 'Повтор табельного номера в месячных графиках';
-      warnings.add(`${person.name}. ${person.conflict} (${person.source}).`);
-    }
-  }
+  flagSharedNumbers(people, warnings);
   const ordered = [...schedules].sort((a,b) => a.year - b.year || a.month - b.month);
   const first = ordered[0], last = ordered.at(-1);
   return {
@@ -290,7 +297,7 @@ function expected(date, day, profile, observedNight) {
     if (profile.conflict) return plan;
     if (hours !== (norm.end - norm.start) / HOUR - 1) {
       const monthly = monthlyWindow ? `${windowText(monthlyWindow, date)}, ${shiftHours(monthlyWindow.end - monthlyWindow.start)} с обедом` : `${day.code} ч по табелю`;
-      plan.conflict = `Месячный график: ${monthly}. Столбец K: ${windowText(norm, date)}, ${shiftHours(norm.end - norm.start)}. Вход и выход проверяются по K.`;
+      plan.conflict = `Месячный график: ${monthly}. Столбец K: ${windowText(norm, date)}, ${shiftHours(norm.end - norm.start)}. Уточните утверждённые часы смены для оценки опоздания и раннего ухода.`;
       plan.hoursConflict = true;
     }
     return plan;
@@ -375,6 +382,18 @@ function shiftGroups(events, profileAt, planDays, fromDate, keepIsolatedExit) {
   return groupsByDate;
 }
 
+function factoryGaps(episodes, first, last) {
+  const gaps = [];
+  let outsideWithinSpan = 0;
+  for (let i = 1; i < episodes.length; i++) {
+    const start = episodes[i - 1].gateOut?.ts, end = episodes[i].gateIn?.ts;
+    if (start == null || end == null || end <= start) continue;
+    gaps.push(end - start);
+    if (first && last) outsideWithinSpan += Math.max(0, Math.min(end, last.ts) - Math.max(start, first.ts));
+  }
+  return { gaps, outsideWithinSpan };
+}
+
 function factOf(eps, date, useGate = false) {
   const all = eps.flatMap(e => e.events).sort((a, b) => a.ts - b.ts);
   const entries = all.filter(e => useGate ? e.from === OUTSIDE : isShop(e.to));
@@ -384,7 +403,7 @@ function factOf(eps, date, useGate = false) {
   let canteen = 0, holding = 0, unknown = 0, other = 0;
   for (const ep of eps) {
     if (ep.gateIn && ep.gateOut) visits.push({ start: ep.gateIn.ts, end: ep.gateOut.ts });
-    if (ep.broken) messages.push('Повторный вход без выхода');
+    if (ep.broken) messages.push(MISSING_GATE_EXIT);
     if (ep.events.at(-1).ts - ep.events[0].ts > 20 * HOUR) messages.push('Интервал длиннее 20 часов: проверь отметки');
     for (let i = 0; i < ep.events.length - 1; i++) {
       const a = ep.events[i], b = ep.events[i + 1], ms = b.ts - a.ts;
@@ -408,9 +427,7 @@ function factOf(eps, date, useGate = false) {
   const boundaryGood = Boolean(startGood && last && last.ts > first.ts && !entries.some(e => e.ts > last.ts));
   const shopGross = Object.values(byShop).reduce((a, b) => a + b, 0);
   const lunchShop = Math.min(shopGross, Math.max(0, HOUR - Math.min(canteen, HOUR)));
-  const sorted = [...visits].sort((a, b) => a.start - b.start);
-  const gaps = sorted.slice(1).map((v, i) => Math.max(0, v.start - sorted[i].end)).filter(Boolean);
-  return { first, last, span, startGood, boundaryGood, byShop, shopGross, lunchShop, canteen, holding, unknown, other, segments, visits, gaps, messages, observed: all.length > 0, all, date, night: eps[0]?.night };
+  return { first, last, span, startGood, boundaryGood, byShop, shopGross, lunchShop, canteen, holding, unknown, other, segments, visits, ...factoryGaps(eps, first, last), messages, observed: all.length > 0, all, date, night: eps[0]?.night };
 }
 
 function factoryFactOf(eps, date) {
@@ -421,14 +438,15 @@ function factoryFactOf(eps, date) {
   const startGood = Boolean(first && !exits.some(e => e.ts < first.ts));
   const boundaryGood = Boolean(startGood && last && last.ts > first.ts && !entries.some(e => e.ts > last.ts));
   const messages = [];
-  if (eps.some(ep => ep.broken)) messages.push('Повторный вход без выхода');
+  if (eps.some(ep => ep.broken)) messages.push(MISSING_GATE_EXIT);
   if (eps.length > 1 && eps.some(ep => !ep.gateIn || !ep.gateOut)) messages.push('Есть проходы без парной отметки на проходной');
   if (eps.some(ep => ep.events.at(-1).ts - ep.events[0].ts > 20 * HOUR)) messages.push('Интервал длиннее 20 часов: проверь отметки');
-  const gaps = visits.slice(1).map((v, i) => Math.max(0, v.start - visits[i].end)).filter(Boolean);
-  return { first, last, span: first && last && last.ts > first.ts ? last.ts - first.ts : null, startGood, boundaryGood, byShop: {}, shopGross: 0, lunchShop: 0, canteen: 0, holding: 0, unknown: 0, other: 0, segments: [], visits, gaps, messages, observed: all.length > 0, all, date, night: eps[0]?.night };
+  return { first, last, span: first && last && last.ts > first.ts ? last.ts - first.ts : null, startGood, boundaryGood, byShop: {}, shopGross: 0, lunchShop: 0, canteen: 0, holding: 0, unknown: 0, other: 0, segments: [], visits, ...factoryGaps(eps, first, last), messages, observed: all.length > 0, all, date, night: eps[0]?.night };
 }
 
-const completeFact = fact => fact.boundaryGood && !fact.messages.length && fact.span != null;
+const completeGateFact = fact => fact.boundaryGood && !fact.messages.length && fact.span != null;
+// Missing gate marks do not invalidate a complete, plausible shop pair.
+const completeShopFact = fact => fact.boundaryGood && fact.span != null && fact.span <= 20 * HOUR;
 
 function factsForDate(detail, gate, date, factory) {
   if (factory) return detail.map(group => ({ group, fact:factoryFactOf(group, date) }));
@@ -436,23 +454,23 @@ function factsForDate(detail, gate, date, factory) {
   const shifts = detail.map(group => {
     const shop = factOf(group, date), hasShop = hasShopMarks(group);
     const sameSlot = candidate => candidate.group[0].start === group[0].start;
-    const overlaps = ({ fact }) => completeFact(fact) && shop.all.some(e => e.ts >= fact.first.ts && e.ts <= fact.last.ts);
+    const overlaps = ({ fact }) => completeGateFact(fact) && shop.all.some(e => e.ts >= fact.first.ts && e.ts <= fact.last.ts);
     const summary = [...unmatched].find(sameSlot) || [...unmatched].find(overlaps);
     unmatched.delete(summary);
-    if (completeFact(shop)) return { group, fact:shop };
+    if (completeShopFact(shop)) return { group, fact:shop };
 
     const detailGate = group.some(ep => ep.gateIn || ep.gateOut) && { group, fact:factOf(group, date, true), gateFallback:'detail' };
-    const usableSummary = summary && completeFact(summary.fact) &&
+    const usableSummary = summary && completeGateFact(summary.fact) &&
       [shop.first, shop.last].every(e => !e || (Math.floor(e.ts / MINUTE) >= Math.floor(summary.fact.first.ts / MINUTE) &&
         Math.floor(e.ts / MINUTE) <= Math.floor(summary.fact.last.ts / MINUTE)));
     if (usableSummary && !hasShop) return summary;
-    if (detailGate && completeFact(detailGate.fact)) return { ...detailGate, shopFact:hasShop ? shop : null };
+    if (detailGate && completeGateFact(detailGate.fact)) return { ...detailGate, shopFact:hasShop ? shop : null };
     if (usableSummary) return { ...summary, shopFact:shop };
     if (!hasShop) return summary || detailGate || { group, fact:shop };
     return { group, fact:shop };
   });
   // Keep a second separate visit, but do not add another row for an unmatched partial gate mark.
-  for (const candidate of unmatched) if (!detail.length || completeFact(candidate.fact)) shifts.push(candidate);
+  for (const candidate of unmatched) if (!detail.length || completeGateFact(candidate.fact)) shifts.push(candidate);
   return shifts.sort((a,b) => a.group[0].start - b.group[0].start);
 }
 
@@ -636,7 +654,7 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
     else if (!plan.conflict) warn(`В месячном графике на ${displayDate(date)} пустая ячейка. Уточни, была ли назначена смена.`);
   }
 
-  const comparable = plan.start != null && Boolean(plan.night) === Boolean(fact.night);
+  const comparable = !plan.hoursConflict && plan.start != null && Boolean(plan.night) === Boolean(fact.night);
   if (comparable && !person.matchConflict && !person.ambiguousSummary && !issues.length) {
     const late = fact.first && fact.startGood ? Math.floor(fact.first.ts / MINUTE) - Math.floor(plan.start / MINUTE) : 0;
     const early = fact.last ? Math.floor(plan.end / MINUTE) - Math.floor(fact.last.ts / MINUTE) : 0;
@@ -659,7 +677,9 @@ function attendanceResult({ person, plan, day, date, fact, accounting, sourceRan
 
 export function buildShiftReport(events, schedule, presence, fromDate, toDate) {
   if (!fromDate || !toDate || fromDate > toDate) throw new Error('Проверь даты отчётного периода.');
-  const sorted = dedupeEvents(events), people = reportPeople(sorted, schedule, presence), rows = [];
+  // PERCo exports bus badge reads as crossings of the uncontrolled territory too.
+  const sorted = dedupeEvents(events.filter(e => !isTransportPass(e)));
+  const people = reportPeople(sorted, schedule, presence), rows = [];
   const detailedStart = sorted[0]?.ts ?? Infinity, detailedEnd = sorted.at(-1)?.ts ?? -Infinity;
   const range = reportCoverage(events, presence), coverageStart = range?.start ?? Infinity, coverageEnd = range?.end ?? -Infinity;
   // A monthly plan is not evidence for dates beyond the uploaded passes.
@@ -713,13 +733,14 @@ export function buildShiftReport(events, schedule, presence, fromDate, toDate) {
         const plan = shift ? expected(date, day, profile, shift.group[0].night) : planned;
         const { group:actual, fact = factOf([], date), gateFallback, shopFact } = shift || {};
         const summaryFact = Boolean(person.summary || gateFallback === 'summary');
-        if (gateFallback && !completeFact(fact)) fact.span = null;
+        const complete = person.summary || gateFallback ? completeGateFact(fact) : completeShopFact(fact);
+        if (gateFallback && !complete) fact.span = null;
         const result = attendanceResult({ person, plan, day, date, fact, accounting,
           sourceRange:summaryFact ? presence.coverage : sourceRange, sourceDays:summaryFact ? summaryDays : detailedDays,
           covers:summaryFact ? summaryCovers : detailedCovers, gateFallback, summaryRecord, shopFact });
         const factSource = gateFallback === 'summary' ? 'Сводка PERCo · проходная'
           : gateFallback === 'detail' ? 'Подробные проходы · проходная' : person.factSource;
-        const worked = completeFact(fact) ? Math.max(0, fact.span - HOUR) : null;
+        const worked = complete ? Math.max(0, fact.span - HOUR - fact.outsideWithinSpan) : null;
         rows.push({ id:person.id, name:person.name, employeeKey:person.key, department:person.department || '', period:date, date,
           ts:actual?.[0].start ?? plan.start ?? onDate(date), plan, day, profile, accounting,
           factSource, ...fact, worked, ...result,

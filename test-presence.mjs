@@ -131,6 +131,7 @@ assert.equal(territoryDay.factSource,'Подробные проходы · пр�
 assert.equal(territoryDay.first.fileName,'detail.xlsx');
 assert.equal(duration(territoryDay.span),'12:20');
 assert.equal(duration(territoryDay.gaps[0]),'0:30');
+assert.equal(duration(territoryDay.worked),'10:50','a confirmed factory exit is excluded when calculating hours from the gate');
 assert.equal(territoryDay.shopGross,0);
 assert(territoryDay.needsReview && territoryDay.comments.some(c=>c.includes('из подробной выгрузки')));
 const dayOffPlan = parseSchedule([['Ноябрь 2026'],['ФИО','Таб. №','3'],['Цехов И.И.','1','в']]);
@@ -145,6 +146,21 @@ assert.equal(openTerritory.status,'Был на работе');
 assert.equal(openTerritory.level,'green');
 assert.equal(openTerritory.last,null);
 assert.equal(openTerritory.span,null);
+
+const transportEvents = readDetailed([
+  ['01-11-2026 19:10:52',O,'Автобус 5'], ['01-11-2026 19:10:53',O,'Автобус 5'],
+  ['02-11-2026 05:12:49',O,'Higer 1'], ['02-11-2026 06:12:49','Youtong 2',O],
+]);
+const transportRows = buildShiftReport([...detailed,...transportEvents],null,null,'2026-11-01','2026-11-02').rows;
+assert.equal(transportRows.length,2,'bus passes must not open another shift');
+const [firstShopShift, secondShopShift] = transportRows;
+assert.equal(firstShopShift.date,'2026-11-01');
+assert.equal(firstShopShift.last.ts,parseStamp('01-11-2026 19:00:00'));
+assert.equal(secondShopShift.date,'2026-11-02');
+assert.equal(secondShopShift.first.ts,parseStamp('02-11-2026 06:50:00'));
+assert.equal(secondShopShift.factSource,'Подробные проходы');
+assert.equal(buildShiftReport(transportEvents,null,null,'2026-11-01','2026-11-02').rows.length,0,'bus passes alone do not prove attendance');
+
 const isolatedDetailedExit = buildShiftReport(readDetailed([['05-11-2026 07:15:00',H,O]]),null,null,'2026-11-05','2026-11-05').rows[0];
 assert.equal(isolatedDetailedExit.status,'Был на работе');
 assert.equal(isolatedDetailedExit.level,'green');
