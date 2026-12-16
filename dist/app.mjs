@@ -24,29 +24,23 @@ const bySort = (a, b) => {
   return $('sort').value === 'name' ? person || date : date || person;
 };
 const colors = {
-  green: { row:S.greenRow, badge:S.green, name:'Зелёный', meaning:'Вход и выход подтверждены по цеху или через АБК. Смена по графику, отклонений нет.' },
-  red: { row:S.redRow, badge:S.red, name:'Красный', meaning:'Подтверждённое опоздание, ранний уход, выход с завода посреди смены или невыход на назначенную смену.' },
-  amber: { row:S.amberRow, badge:S.amber, name:'Жёлтый', meaning:'Сотрудник вышел вне графика. В комментарии указано, что стояло по графику.' },
-  blue: { row:S.blueRow, badge:S.blue, name:'Синий', meaning:'Нужна сверка проходов или графика, либо выгрузка не покрывает всю смену. Подробности в комментарии.' },
+  green: { row:S.greenRow, badge:S.green, name:'Зелёный', meaning:'Есть вход и последующий выход без подтверждённых отклонений. Отметки могут быть в цехе и на АБК. Если график сверить нельзя, явка остаётся зелёной.' },
+  red: { row:S.redRow, badge:S.red, name:'Красный', meaning:'Опоздание, ранний уход, выход с завода посреди обычной смены или невыход. Также одна отметка, два входа без выхода, два выхода без входа или спорный порядок проходов.' },
+  amber: { row:S.amberRow, badge:S.amber, name:'Жёлтый', meaning:'Суточная смена или выход вне графика. Подробности указаны в комментариях.' },
+  blue: { row:S.blueRow, badge:S.blue, name:'Синий', meaning:'Нужно сверить сотрудника, точку прохода или границы смен. Сюда же попадают строки без отметок, когда известна только длительность присутствия или нельзя подтвердить невыход.' },
 };
-const instructions = [
-  ['Как считаются часы', 'Из интервала от первого входа до последнего выхода вычитаются час обеда и подтверждённое время вне завода внутри этого интервала. При смене 07:00–19:00 и выходе с 13:00 до 15:00 получится одна смена и 9 ч без обеда.'],
-  ['Выход и возврат', 'Выход через АБК и последующий возврат в пределах смены считаются перерывом. Его длительность указана в комментарии. Для расчёта нужны обе отметки АБК.'],
-  ['Если совпало несколько признаков', 'Неполная пара проходов отмечается синим. При подтверждённой паре красный имеет приоритет, если отклонение установлено. Если отклонение нельзя оценить по графику или выгрузке, ставится синий. Все причины остаются в комментариях.'],
-  ['Ночные смены', 'Ночная смена относится к дате начала. При 12-часовом сменном графике замена дня на ночь или наоборот допускается.'],
-];
 
 function renderGuide() {
-  $('panel-guide').innerHTML = `<h3>Что означают цвета</h3><dl class="guide-legend">${Object.entries(colors).map(([level, color]) =>
+  $('guide-legend').innerHTML = Object.entries(colors).map(([level, color]) =>
     `<div><dt><span class="status-${level}">${esc(color.name)}</span></dt><dd>${esc(color.meaning)}</dd></div>`
-  ).join('')}</dl><dl class="guide-notes">${instructions.map(([title,text]) => `<div><dt>${esc(title)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl>`;
+  ).join('');
 }
 
 function makeGuideSheet() {
   const entries = Object.values(colors);
   return {
-    name:'Инструкция', headers:['Цвет или правило','Что означает'], columnWidths:[32,100],
-    rows:[...entries.map(color=>[color.name,color.meaning]),...instructions],
+    name:'Инструкция', headers:['Цвет','Что означает'], columnWidths:[18,100],
+    rows:entries.map(color=>[color.name,color.meaning]),
     rowStyles:entries.map(color=>color.row),
     cellStyles:entries.map(color=>({0:color.badge})),
   };
@@ -72,7 +66,7 @@ function makeReportSheet(tab, rows) {
   const totals = new Map();
   rows.forEach((row, index) => {
     const count = totals.get(row.employeeKey)?.count || 0;
-    totals.set(row.employeeKey, { last:index, count:count + Number(row.attended) });
+    totals.set(row.employeeKey, { last:index, count:count + row.shiftCount });
   });
   const lines = rows.flatMap((row, index) => {
     const { last, count } = totals.get(row.employeeKey);
@@ -81,13 +75,14 @@ function makeReportSheet(tab, rows) {
   const totalText = count => `Отработано смен — ${count}`;
   renderTable(tab.id, headers, lines.map(({ row, count }) => {
     if (count !== undefined) {
-      return `<tr class="employee-total"><td colspan="6">Итого за период · ${esc(row.name)} · № ${esc(row.id)}</td><td colspan="2">${totalText(count)}</td></tr>`;
+      const number = row.id ? ` · № ${esc(row.id)}` : '';
+      return `<tr class="employee-total"><td colspan="6">Итого за период · ${esc(row.name)}${number}</td><td colspan="2">${totalText(count)}</td></tr>`;
     }
     const details = comments(row).map(text => `<span class="schedule-info">${esc(text)}</span>`).join('');
     return `<tr class="result-${row.level}">
       <td class="datecell">${esc(row.date)}</td>
       <td class="person">${esc(row.name)}<span class="sub">${esc(row.department)}</span></td>
-      <td class="small-muted">${esc(row.id)}</td>
+      <td class="small-muted">${esc(row.id || '—')}</td>
       <td class="plan-label" title="${esc(row.plan.normSource || row.planSource)}">${esc(row.plan.label)}<span class="sub">${esc(row.factSource)}</span></td>
       <td class="datecell" title="${esc(source(row.first))}"><b>${stamp(row.first?.ts)}</b></td>
       <td class="datecell" title="${esc(source(row.last))}">${stamp(row.last?.ts)}</td>
@@ -286,4 +281,5 @@ $('clear-data').addEventListener('click',()=>{
   notify('Данные удалены.');
 });
 renderGuide();
+$('open-guide').addEventListener('click',()=>$('guide-dialog').showModal());
 refresh();

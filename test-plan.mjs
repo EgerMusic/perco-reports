@@ -53,7 +53,8 @@ assert.equal(r.last,null);assert(!r.comments.some(c=>c.startsWith('Ранний 
 
 r=buildShiftReport(complete,schedule('11','808080'),presence('С 07:00 до 16:00'),'2026-11-01','2026-11-01').rows[0];
 assert.equal(new Date(r.plan.start).getHours(),7);assert.equal(new Date(r.plan.end).getHours(),16);assert(r.comments.some(c=>c.includes('12 ч с обедом') && c.includes('07:00–16:00, 9 ч')));
-assert.equal(r.level,'blue');
+assert.equal(r.level,'green','the complete shop pair confirms attendance despite conflicting norms');
+assert.equal(r.status,'Был на работе');
 assert(!r.comments.some(c=>c.startsWith('Поздний вход') || c.startsWith('Ранний выход')),'conflicting shift hours require manual review');
 r=buildShiftReport(complete,schedule('8'),presence('С 08:00 до 17:00'),'2026-11-01','2026-11-01').rows[0];
 assert.equal(new Date(r.plan.start).getHours(),8);assert.equal(new Date(r.plan.end).getHours(),17);
@@ -93,10 +94,12 @@ const missingDay=capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-04');
 assert.equal(missingDay.level,'blue','a calendar day with no events inside a single file is not an absence');
 assert(missingDay.comments.some(c=>c.includes('нет ни одной отметки за 04.11.2026')));
 assert(missingDay.comments.includes('Нужно ручное рассмотрение.'));
-const entryOnly = capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-11');
-assert.equal(entryOnly.level,'blue','an entry alone gives a partial attendance record');
-assert.equal(entryOnly.status,'Неполные отметки');
-assert.equal(entryOnly.attended,true);
+const twoEntryPoints = capped.rows.find(x=>x.id==='1'&&x.date==='2026-11-11');
+assert.equal(twoEntryPoints.level,'red','a gate entrance followed by a shop entrance is not an entry/exit pair');
+assert.equal(twoEntryPoints.status,'Неполные отметки');
+assert(twoEntryPoints.comments.some(c=>c.includes('Два входа без выхода') && c.includes('06:40') && c.includes('06:50')));
+assert(twoEntryPoints.comments.includes('Нужно ручное рассмотрение.'));
+assert.equal(twoEntryPoints.worked,null);
 assert.equal(buildShiftReport([],monthPlan,null,'2026-11-01','2026-11-30').rows.length,0,'plan alone must not generate future absences');
 assert.equal(buildShiftReport(coveredEvents,monthPlan,null,'2026-11-12','2026-11-30').rows.length,0);
 const conflicting=structuredClone(monthPlan);conflicting.people[0].conflict='Повтор табельного номера';
@@ -120,7 +123,7 @@ assert(merged.people[0].days['2026-11-01'].source.includes('copy.xlsx'));
 assert.equal(merged.warnings.length,0);
 const conflictingRoster = mergeSchedules([firstRoster,schedule('в','FFFFFF',['1'])]);
 const rosterConflict = buildShiftReport(complete,conflictingRoster,null,'2026-11-01','2026-11-01').rows[0];
-assert(rosterConflict.needsReview && rosterConflict.level!=='red');
+assert(rosterConflict.needsReview && rosterConflict.level==='green');
 assert(rosterConflict.comments.some(c=>c.includes('графики расходятся') && c.includes('«11»') && c.includes('«в»')));
 assert.equal(rosterConflict.first.from,H,'a conflicting plan must preserve actual marks');
 
@@ -139,8 +142,8 @@ for (const profile of [null, presence('С 07:00 до 19:00')]) {
   assert.equal(duration(workedNight.span),'12:15','retain the gross span for existing calculations');
 }
 const fixedDay = buildShiftReport(nightInsteadOfDay,rotatingRoster,presence('С 07:00 до 16:00'),'2026-11-01','2026-11-01').rows[0];
-assert.equal(fixedDay.status,'Вышел в свою смену','the observed schedule type does not affect attendance');
-assert.equal(fixedDay.level,'blue');
+assert.equal(fixedDay.status,'Был на работе');
+assert.equal(fixedDay.level,'green','a conflicting fixed template does not make confirmed attendance uncertain');
 const withNightInPlan = mergeSchedules([schedule('11','808080'), schedule('11','FFFFFF')]);
 const dayInsteadOfNight = buildShiftReport(complete,withNightInPlan,presence('С 19:00 до 07:00'),'2026-11-01','2026-11-01').rows[0];
 assert.equal(dayInsteadOfNight.plan.night,false);
@@ -155,19 +158,36 @@ const blueRoster = mergeSchedules([schedule('11','DCE6F2')]);
 const blueRosterNight = buildShiftReport(nightInsteadOfDay,blueRoster,null,'2026-11-01','2026-11-01').rows[0];
 assert.equal(blueRosterNight.level,'green');
 assert(!blueRosterNight.comments.some(c=>c.includes('по факту ночная')));
-assert.equal(buildShiftReport(events([event('01-11-2026 07:10:00',W,H)]),null,null,'2026-11-01','2026-11-01').rows[0].level,'blue');
+assert.equal(buildShiftReport(events([event('01-11-2026 07:10:00',W,H)]),null,null,'2026-11-01','2026-11-01').rows[0].level,'red');
 const separatedMarks = events([event('01-11-2026 06:50:00',O,H),event('02-11-2026 18:50:00',W,H)]);
 const separatedAttendance = buildShiftReport(separatedMarks,null,null,'2026-11-01','2026-11-02').rows;
 assert.deepEqual(separatedAttendance.map(row=>[row.date,row.level,row.worked]),[
-  ['2026-11-01','blue',null],['2026-11-02','blue',null],
+  ['2026-11-01','red',null],['2026-11-02','red',null],
 ]);
 // Put the extra exit before the first shop entry, leaving no complete gate pair to use.
 const preexistingExit = [...complete.slice(0,1),...events([event('01-11-2026 06:55:00',W,H)]),...complete.slice(1,3)];
 r=buildShiftReport(preexistingExit,null,null,'2026-11-01','2026-11-01').rows[0];
-assert.equal(r.level,'blue');
+assert.equal(r.level,'red');
 assert.equal(r.status,'Спорные отметки');
 assert.equal(r.worked,null);
 const shortVisit = events([event('01-11-2026 06:50:00',H,W),event('01-11-2026 07:20:00',W,H)]);
+const cutoff = buildShiftReport(shortVisit,rotatingRoster,null,'2026-11-01','2026-11-01').rows[0];
+assert.equal(cutoff.level,'green','when the file ends early a valid pair still proves attendance');
+assert(cutoff.comments.some(c=>c.includes('ранний уход подтвердить нельзя')));
 assert.equal(buildShiftReport(shortVisit,rotatingRoster,null,'2026-11-01','2026-11-01').rows[0].worked,0);
 assert.equal(buildShiftReport(partial,rotatingRoster,null,'2026-11-01','2026-11-01').rows[0].worked,null);
+
+const dutyStart = [event('01-11-2026 07:00:00',O,H),event('01-11-2026 07:00:00',H,W)];
+const dutyEnd = [event('02-11-2026 07:00:00',W,H),event('02-11-2026 07:00:00',H,O)];
+const morningMovement = [event('02-11-2026 06:45:00',W,'Столовая'),event('02-11-2026 06:55:00','Столовая',W)];
+const extraShift = [event('02-11-2026 07:10:00',O,H),event('02-11-2026 07:10:00',H,W),event('02-11-2026 19:00:00',W,H),event('02-11-2026 19:00:00',H,O)];
+let dutyRows = buildShiftReport(events([...dutyStart,...dutyEnd,...extraShift]),null,null,'2026-11-01','2026-11-02').rows;
+assert.deepEqual(dutyRows.map(row=>[row.date,row.daily,duration(row.worked)]),[['2026-11-01',true,'22:00'],['2026-11-02',false,'10:50']]);
+dutyRows = buildShiftReport(events([...dutyStart,...morningMovement,...dutyEnd]),schedule('22'),null,'2026-11-01','2026-11-01').rows;
+assert.equal(dutyRows.length,1);
+assert.equal(dutyRows[0].level,'amber');
+assert.equal(dutyRows[0].status,'Суточная смена');
+assert.equal(duration(dutyRows[0].worked),'22:00');
+assert(dutyRows[0].comments.some(c=>c.includes('2 ч на обед')));
+assert(!dutyRows[0].comments.some(c=>c.includes('Интервал длиннее 20 часов')));
 console.log('Plan/fact checks passed: shop boundaries, day/night, reentries, lunch, partial coverage, fixed templates, initials, red missing shifts and report cutoff.');

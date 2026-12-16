@@ -33,13 +33,18 @@ function dateText(value, formatId, code, epoch1904) {
   const time = ((seconds % 86400) + 86400) % 86400, pad=v=>String(v).padStart(2,'0');
   return `${pad(Math.floor(time/3600))}:${pad(Math.floor(time/60)%60)}:${pad(time%60)}`;
 }
-function cellText(cell, shared, style, formats, epoch1904) {
+function invalidCell(message, scheduleCell) {
+  if (!scheduleCell) throw new Error(message);
+  scheduleCell.error = message;
+  return '';
+}
+function cellText(cell, shared, style, formats, epoch1904, scheduleCell) {
   const type = cell.getAttribute('t');
   if (type === 'inlineStr') return descendants(cell, 't').map(x=>x.textContent).join('');
   const value = children(cell, 'v')[0]?.textContent ?? '';
   if (type === 's') return shared[Number(value)] ?? '';
-  if (type === 'e') throw new Error(`Ошибка Excel ${value} в ячейке ${cell.getAttribute('r')}.`);
-  if (!value && children(cell,'f').length) throw new Error(`Формула в ячейке ${cell.getAttribute('r')} не имеет сохранённого результата. Пересчитайте и сохраните книгу в Excel.`);
+  if (type === 'e') return invalidCell(`Ошибка Excel ${value} в ячейке ${cell.getAttribute('r')}.`, scheduleCell);
+  if (!value && children(cell,'f').length) return invalidCell(`Формула в ячейке ${cell.getAttribute('r')} не имеет сохранённого результата. Пересчитайте и сохраните книгу в Excel.`, scheduleCell);
   if (type === 'd') {
     const m = value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}:\d{2}))?/);
     if(m)return `${m[3]}-${m[2]}-${m[1]}${m[4]?` ${m[4]}`:''}`;
@@ -72,7 +77,7 @@ function workbookRows(type) {
     finish() {
       if (!matchedSheets.length) {
         throw new Error({
-          schedule:'Не найден месячный график с ФИО и табельными номерами.',
+          schedule:'Не найден месячный график со столбцом «ФИО».',
           presence:'Не найден отчёт «Время присутствия» с графиком работы.',
           events:'Не найден отчёт о проходах с полями «Выход из» и «Вход в».',
         }[type]);
@@ -119,8 +124,8 @@ export async function readXlsx(file, type = 'events') {
         const address=cell.getAttribute('r')||'',ci=column(address);if(ci<0)continue;
         const columnStyle=cols.find(c=>Number(c.getAttribute('min'))<=ci+1&&Number(c.getAttribute('max'))>=ci+1)?.getAttribute('style');
         const si=Number(cell.getAttribute('s')??row.getAttribute('s')??columnStyle??0),style=styles[si];
-        values[ci]=cellText(cell,shared,style,numberFormats,epoch1904);
         rowStyles[ci]={fillColor:fillColors[Number(style?.getAttribute('fillId')||0)]||'FFFFFF',conditional:conditionals.some(range=>inRange(address,range))};
+        values[ci]=cellText(cell,shared,style,numberFormats,epoch1904,type === 'schedule' ? rowStyles[ci] : null);
       }
       rows[ri]=values;sheetStyles[ri]=rowStyles;
     }
@@ -129,10 +134,10 @@ export async function readXlsx(file, type = 'events') {
   return result.finish();
 }
 
-function legacyCellText(cell, address, epoch1904, legacy) {
-  if (cell.t === 'e') throw new Error(`Ошибка Excel ${legacy.utils.format_cell(cell)} в ячейке ${address}.`);
+function legacyCellText(cell, address, epoch1904, legacy, scheduleCell) {
+  if (cell.t === 'e') return invalidCell(`Ошибка Excel ${legacy.utils.format_cell(cell)} в ячейке ${address}.`, scheduleCell);
   if (cell.f && (cell.v == null || cell.t === 'z')) {
-    throw new Error(`У формулы в ячейке ${address} нет сохранённого результата. Пересчитайте книгу в Excel.`);
+    return invalidCell(`У формулы в ячейке ${address} нет сохранённого результата. Пересчитайте книгу в Excel.`, scheduleCell);
   }
   if (cell.t === 'n') return dateText(String(cell.v), 0, cell.z || '', epoch1904);
   return String(cell.v ?? '');
@@ -195,11 +200,11 @@ export async function readWorkbook(file, type = 'events') {
     for (const [address, cell] of Object.entries(sheet)) {
       if (address.startsWith('!')) continue;
       const { r, c } = legacy.utils.decode_cell(address);
-      (rows[r] ||= [])[c] = legacyCellText(cell, address, epoch1904, legacy);
       (styles[r] ||= [])[c] = {
         fillColor:legacyFill(cell.s),
         conditional:ranges.some(([firstRow, lastRow, firstCol, lastCol]) => r >= firstRow && r <= lastRow && c >= firstCol && c <= lastCol),
       };
+      (rows[r] ||= [])[c] = legacyCellText(cell, address, epoch1904, legacy, type === 'schedule' ? styles[r][c] : null);
     }
     result.add(sheetName, rows, styles);
   }

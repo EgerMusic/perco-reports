@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="topbar"><div class="wrap topbar-inner"><div class="brand-icon" aria-hidden="true"><span></span><span></span><span></span></div><div class="brand-copy"><strong>ПРОИЗВОДСТВО</strong><small>Учёт времени · PERCo</small></div><div class="topbar-status"><i></i> Локальный отчёт</div></div></header>
+  <header class="topbar"><div class="wrap topbar-inner"><div class="brand-icon" aria-hidden="true"><span></span><span></span><span></span></div><div class="brand-copy"><strong>ПРОИЗВОДСТВО</strong><small>Учёт времени · PERCo</small></div><div class="topbar-actions"><div class="topbar-status"><i></i> Локальный отчёт</div><button id="open-guide" class="topbar-guide" type="button" aria-haspopup="dialog">Инструкция</button></div></div></header>
   <main class="wrap">
     <section class="masthead"><div><div class="eyebrow">УЧЁТ ПРОХОДОВ / ВЕДОМОСТИ</div><h1>Рабочее время<br><em>по участкам</em></h1><p>Загрузи выгрузку PERCo и выбери период.</p></div><div class="pipe-photo" role="img" aria-label="Предизолированные трубы с пенополиуретановой изоляцией"></div></section>
     <section class="toolbar" aria-label="Исходные данные и параметры">
@@ -27,16 +27,21 @@
           <div class="tabs" role="tablist" aria-label="Ведомости">
             <button id="tab-plant" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-plant" data-tab="plant">Подробные проходы</button>
             <button id="tab-presence" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-presence" data-tab="presence" tabindex="-1">Сводка PERCo</button>
-            <button id="tab-guide" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" data-tab="guide" tabindex="-1">Инструкция</button>
           </div>
         </div>
         <div id="panel-plant" class="table-card" role="tabpanel" aria-labelledby="tab-plant" data-panel="plant"><div class="table-scroll"><table id="plant-table" class="attendance-table"></table></div></div>
         <div id="panel-presence" class="table-card" role="tabpanel" aria-labelledby="tab-presence" data-panel="presence" hidden><div class="table-scroll"><table id="presence-table" class="attendance-table"></table></div></div>
-        <div id="panel-guide" class="table-card guide-card" role="tabpanel" aria-labelledby="tab-guide" data-panel="guide" tabindex="0" hidden></div>
       </section>
     </section>
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
   </main>
+  <dialog id="guide-dialog" class="guide-card" aria-labelledby="guide-title">
+    <div class="guide-heading">
+      <h2 id="guide-title">Цвета в ведомости</h2>
+      <form method="dialog"><button type="submit" aria-label="Закрыть инструкцию" autofocus>×</button></form>
+    </div>
+    <dl id="guide-legend" class="guide-legend"></dl>
+  </dialog>
   <script src="vendor/jszip.min.js"></script>
   <script src="vendor/xlsx.full.min.js"></script>
   <script type="module" src="app.mjs"></script>

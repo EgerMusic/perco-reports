@@ -10,7 +10,7 @@ export function scheduleHeader(row) {
   const headers = Array.from(row, value => String(value ?? '').trim().toLocaleLowerCase('ru'));
   const name = headers.findIndex(value => value.replace(/[.\s]/g, '') === 'фио');
   const id = headers.findIndex(value => /^таб\./.test(value) || /^табельный\s+номер\s*№?$/.test(value));
-  return name >= 0 && id >= 0 ? { name, id } : null;
+  return name >= 0 ? { name, id } : null;
 }
 
 export function parseStamp(value) {

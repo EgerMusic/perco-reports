@@ -11,9 +11,9 @@ function plan(codes=['11'],colors=['FFFFFF'],title='Ноябрь 2026',days=['1'
 }
 const presence=template=>parsePresence([['Фамилия','Имя','Отчество','Табельный номер','Подразделение','Дата','График работы'],['Тест','Иван','Иванович','1','Цех №2','01-11-2026',template]]);
 const ev=rows=>parseEvents([headers,...rows],'events.xlsx').events;
-const double=ev([event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 18:30:00',W,H),event('01-11-2026 18:35:00',H,O),event('01-11-2026 18:45:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 07:00:00',W,H),event('02-11-2026 07:15:00',H,O)]);
+const double=ev([event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 18:30:00',W,H),event('01-11-2026 18:35:00',H,O),event('01-11-2026 18:45:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 07:35:00',W,H),event('02-11-2026 07:40:00',H,O)]);
 let r=buildShiftReport(double,plan(),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-01');
-assert.equal(r.rows.length,2,'two working shifts on one calendar date must stay separate');
+assert.equal(r.rows.length,2,'two visits outside the morning-to-morning duty window stay separate');
 assert.deepEqual(r.rows.map(x=>[x.status,x.level]),[['Ранний уход','red'],['Вышел в свою смену','green']]);
 assert.equal(duration(aggregateShops(r,'month').rows[0].lunchShop),'2:00');
 const consecutive=ev([event('01-11-2026 18:40:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 06:30:00',W,H),event('02-11-2026 06:35:00',H,O),event('02-11-2026 06:45:00',O,H),event('02-11-2026 06:50:00',H,W),event('02-11-2026 19:00:00',W,H),event('02-11-2026 19:15:00',H,O)]);
@@ -53,6 +53,29 @@ assert.equal(sharedNumber.warnings.length,1);
 assert(sharedNumber.warnings[0].includes('№ 1'));
 assert.match(sharedNumber.warnings[0],/Тест И\.И\..*строка 3.*Дубов В\.В\..*строка 4/);
 assert(sharedNumber.people.every(person => person.conflict === sharedNumber.warnings[0]));
+const withSharedNumber = buildShiftReport(double.slice(0,4),sharedNumber,null,'2026-11-01','2026-11-01').rows;
+assert(withSharedNumber.every(row=>row.level==='blue' && row.needsReview));
+assert.equal(duration(withSharedNumber.find(row=>row.first).worked),'10:40');
+
+const unnamedRoster = [[],[],[],[],[],[],['График работы на Ноябрь 2026 года'],
+  ['№ п/п','Ф.И.О.','Дата и график работы'], ['','Выработка','Должн','1','2','3'],
+  ['7','Тест Иван Иванович','Слесарь','11','11','В'], ['8','Дубов В.В.','Мастер','11','','В'],
+  ['','Ответственный за участок', '', 'Подпись'], ['График работы на Сентябрь 2026 года'],
+  ['№ п/п','Ф.И.О.','Дата и график работы'], ['', '', '', '1','2','3']];
+unnamedRoster.cellStyles = [[{error:'Ошибка Excel #NAME? в ячейке A1.'}]];
+const unnamedPlan = parseSchedule(unnamedRoster,'график без номеров.xlsx');
+assert.equal(unnamedPlan.people.length,2);
+assert(unnamedPlan.people.every(person=>person.id===''));
+assert.throws(()=>parseSchedule([...unnamedRoster,['1','Дубов В.В.','Мастер','11','11','В']]),/несколько заполненных месяцев/);
+const byFullName = buildShiftReport(double.slice(0,4),unnamedPlan,null,'2026-11-01','2026-11-01').rows.find(row=>row.id==='1');
+assert(byFullName.comments.some(c=>c.includes('по совпавшему полному ФИО')));
+assert.equal(byFullName.level,'green');
+const namesakes = [...double.slice(0,4), ...ev([event('01-11-2026 06:59:00',H,W),event('01-11-2026 19:00:00',W,H)].map(row=>{row[3]='2';return row;}))];
+const ambiguousName = buildShiftReport(namesakes,unnamedPlan,null,'2026-11-01','2026-11-01').rows.filter(row=>row.name==='Тест Иван Иванович');
+assert.equal(ambiguousName.length,3);
+assert(ambiguousName.every(row=>row.level==='blue' && row.comments.some(c=>c.includes('№ 1, № 2'))));
+unnamedRoster.cellStyles[9] = [null,null,null,{error:'Ошибка Excel #VALUE! в ячейке D10.'}];
+assert.throws(()=>parseSchedule(unnamedRoster),/D10/);
 
 const disputed = parseSchedule([...duplicate.slice(0,-1),[, 'Тест И.И.','1','от']], 'disputed.xlsx');
 const combined = mergeSchedules([disputed,plan()]);
