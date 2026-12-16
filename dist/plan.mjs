@@ -364,7 +364,9 @@ function shiftGroups(events, profileAt, planDays, fromDate, keepIsolatedExit) {
     const nextPlan = expected(ep.date, planDays[ep.date], profileAt(ep.date), ep.night);
     const newPlannedShift = previous && ep.start !== previous.start && nextPlan.start === ep.start && ep.events[0].ts >= ep.start - 3 * HOUR;
     const previousFinished = previous?.gateOut && previous.gateOut.ts >= previous.end - HOUR;
-    if (previous && ep.start !== previous.start && !newPlannedShift && !previousFinished && ep.events[0].ts <= previous.end + HOUR && ep.events[0].ts >= previous.start - 3 * HOUR) {
+    const resumesBeforeEnd = previous?.gateOut && ep.gateIn && ep.gateOut &&
+      ep.gateIn.ts < previous.end && ep.gateOut.ts <= previous.end + HOUR;
+    if (previous && ep.start !== previous.start && (!newPlannedShift || resumesBeforeEnd) && !previousFinished && ep.events[0].ts <= previous.end + HOUR && ep.events[0].ts >= previous.start - 3 * HOUR) {
       ep.date = previous.date; ep.start = previous.start; ep.end = previous.end; ep.night = previous.night;
     }
     if (!slots.has(ep.start)) {
@@ -448,29 +450,54 @@ const completeGateFact = fact => fact.boundaryGood && !fact.messages.length && f
 // Missing gate marks do not invalidate a complete, plausible shop pair.
 const completeShopFact = fact => fact.boundaryGood && fact.span != null && fact.span <= 20 * HOUR;
 
+function overlapWithMarks(fact, marks) {
+  if (!completeGateFact(fact)) return false;
+  const first = marks[0].ts, last = marks.at(-1).ts;
+  if (first === last) return first >= fact.first.ts && first <= fact.last.ts;
+  return first < fact.last.ts && last > fact.first.ts;
+}
+
 function factsForDate(detail, gate, date, factory) {
   if (factory) return detail.map(group => ({ group, fact:factoryFactOf(group, date) }));
   const unmatched = new Set(gate.map(group => ({ group, fact:factoryFactOf(group, date), gateFallback:'summary' })));
   const shifts = detail.map(group => {
     const shop = factOf(group, date), hasShop = hasShopMarks(group);
     const sameSlot = candidate => candidate.group[0].start === group[0].start;
-    const overlaps = ({ fact }) => completeGateFact(fact) && shop.all.some(e => e.ts >= fact.first.ts && e.ts <= fact.last.ts);
+    const overlaps = ({ fact }) => overlapWithMarks(fact, shop.all);
     const summary = [...unmatched].find(sameSlot) || [...unmatched].find(overlaps);
     unmatched.delete(summary);
-    if (completeShopFact(shop)) return { group, fact:shop };
+    if (completeShopFact(shop)) {
+      if (!shop.gaps.length && summary && completeGateFact(summary.fact)) {
+        const absence = factoryGaps(summary.group, shop.first, shop.last);
+        if (absence.outsideWithinSpan > 0) Object.assign(shop, absence);
+      }
+      return { group, fact:shop };
+    }
 
-    const detailGate = group.some(ep => ep.gateIn || ep.gateOut) && { group, fact:factOf(group, date, true), gateFallback:'detail' };
+    const detailGate = group.some(ep => ep.gateIn || ep.gateOut)
+      ? { group, fact:factOf(group, date, true), gateFallback:'detail' }
+      : null;
     const usableSummary = summary && completeGateFact(summary.fact) &&
-      [shop.first, shop.last].every(e => !e || (Math.floor(e.ts / MINUTE) >= Math.floor(summary.fact.first.ts / MINUTE) &&
+      [shop.first, shop.last, detailGate?.fact.first, detailGate?.fact.last].every(e => !e || (Math.floor(e.ts / MINUTE) >= Math.floor(summary.fact.first.ts / MINUTE) &&
         Math.floor(e.ts / MINUTE) <= Math.floor(summary.fact.last.ts / MINUTE)));
-    if (usableSummary && !hasShop) return summary;
+    if (usableSummary && !hasShop && !detailGate?.fact.gaps.length) return summary;
     if (detailGate && completeGateFact(detailGate.fact)) return { ...detailGate, shopFact:hasShop ? shop : null };
-    if (usableSummary) return { ...summary, shopFact:shop };
-    if (!hasShop) return summary || detailGate || { group, fact:shop };
+    if (usableSummary) {
+      if (!summary.fact.gaps.length && detailGate?.fact.gaps.length) {
+        const absence = factoryGaps(group, summary.fact.first, summary.fact.last);
+        if (absence.outsideWithinSpan > 0) Object.assign(summary.fact, absence);
+      }
+      return { ...summary, shopFact:hasShop ? shop : null };
+    }
+    if (!hasShop) return detailGate || summary || { group, fact:shop };
     return { group, fact:shop };
   });
-  // Keep a second separate visit, but do not add another row for an unmatched partial gate mark.
-  for (const candidate of unmatched) if (!detail.length || completeGateFact(candidate.fact)) shifts.push(candidate);
+  // Keep separate visits from the summary without duplicating an overlapping shift.
+  for (const candidate of unmatched) {
+    if (!detail.length || (completeGateFact(candidate.fact) && !shifts.some(shift=>overlapWithMarks(candidate.fact, shift.fact.all)))) {
+      shifts.push(candidate);
+    }
+  }
   return shifts.sort((a,b) => a.group[0].start - b.group[0].start);
 }
 
@@ -563,18 +590,16 @@ function coverageNote(start, end, range, date, gapDays) {
 
 function attendanceResult({ person, plan, day, date, fact, complete, accounting, sourceRange, sourceDays, covers, gateFallback, summaryRecord, shopFact }) {
   const factory = accounting === 'factory';
-  const entry = factory ? 'вход на завод' : 'вход в цех';
-  const exit = factory ? 'выход с завода' : 'выход из цеха';
+  const entry = factory || gateFallback ? 'вход на завод' : 'вход в цех';
+  const exit = factory || gateFallback ? 'выход с завода' : 'выход из цеха';
   const comments = [];
   const attended = Boolean(fact.first || fact.last || fact.all.some(e => (e.from === OUTSIDE) !== (e.to === OUTSIDE)));
   const assigned = plan.isWork && !person.matchConflict;
   let needsReview = attended && !complete;
-  let level = 'gray', status = 'Недостаточно данных';
+  let level = 'blue', status = 'Недостаточно данных';
   if (complete) {
-    level = 'green';
-    status = assigned ? 'Вышел в свою смену' : 'Был на работе';
+    status = assigned ? 'Вышел в свою смену' : plan.knownOff ? 'Вышел вне графика' : 'Был на работе';
   } else if (attended) {
-    level = 'amber';
     status = fact.first && fact.last ? 'Спорные отметки' : 'Неполные отметки';
   }
   const warn = message => {
@@ -620,7 +645,6 @@ function attendanceResult({ person, plan, day, date, fact, complete, accounting,
     if (!fact.last) warn('Нет отметки выхода с завода.');
     if (fact.first && fact.last && !fact.boundaryGood) warn('Отметки проходной не позволяют однозначно определить границы посещения.');
     for (const message of fact.messages) warn(message);
-    return finish();
   }
 
   const useSummary = factory || gateFallback === 'summary';
@@ -634,7 +658,7 @@ function attendanceResult({ person, plan, day, date, fact, complete, accounting,
     const gateEnd = checkBothSlots ? checkEnd : checkEnd + 3 * HOUR;
     const gateMarked = !factory && person.matches.some(p => p.events.some(e => checkStart != null && e.ts >= checkStart - 3 * HOUR && e.ts <= gateEnd));
     const eligible = (person.events.length || person.summary?.days[date]?.length) && !duplicateWarnings.length &&
-      !person.matchConflict && !person.ambiguousSummary && !issues.length && (!plan.conflict || plan.hoursConflict);
+      !person.matchConflict && !person.numberWarning && !person.ambiguousSummary && !issues.length && !plan.conflict;
     const missing = plan.isWork && covered && eligible && !positive && !gateMarked;
     if (plan.isWork) {
       const window = plan.rotating ? null : plan.start != null ? plan : null;
@@ -647,7 +671,7 @@ function attendanceResult({ person, plan, day, date, fact, complete, accounting,
     if (plan.isWork && !covered && person.factSource !== 'Только месячный график' && !issues.length) comments.push(explainCoverage());
     if (!missing) needsReview = true;
     status = missing ? 'Не вышел на смену' : 'Недостаточно данных';
-    level = missing ? 'red' : 'gray';
+    level = missing ? 'red' : 'blue';
     return finish();
   }
 
@@ -660,23 +684,41 @@ function attendanceResult({ person, plan, day, date, fact, complete, accounting,
     else if (!plan.conflict) warn(`В месячном графике на ${displayDate(date)} пустая ячейка. Уточни, была ли назначена смена.`);
   }
 
-  const comparable = !plan.hoursConflict && plan.start != null && Boolean(plan.night) === Boolean(fact.night);
+  const comparable = !plan.conflict && plan.start != null && Boolean(plan.night) === Boolean(fact.night);
+  const differentFixedShift = assigned && !plan.rotating && plan.start != null && typeof fact.night === 'boolean' && !comparable;
+  const uncertainSchedule = duplicateWarnings.length || person.matchConflict || person.numberWarning || person.ambiguousSummary ||
+    plan.conflict || (!assigned && !plan.knownOff);
+  let lateConfirmed = false, earlyConfirmed = false;
   if (comparable && !person.matchConflict && !person.ambiguousSummary && !issues.length) {
     const late = fact.first && fact.startGood ? Math.floor(fact.first.ts / MINUTE) - Math.floor(plan.start / MINUTE) : 0;
     const early = fact.last ? Math.floor(plan.end / MINUTE) - Math.floor(fact.last.ts / MINUTE) : 0;
-    if (late > 0) comments.push(`Поздний ${entry} на ${late} мин. По графику ${moment(plan.start, date)}, по отметке ${moment(fact.first.ts, date)}.`);
-    if (early > 0 && covered && fact.boundaryGood) comments.push(`Ранний ${exit} на ${early} мин. По графику ${moment(plan.end, date)}, по отметке ${moment(fact.last.ts, date)}.`);
+    lateConfirmed = late > 0 && covers(plan.start, fact.first.ts);
+    earlyConfirmed = early > 0 && covered && fact.boundaryGood;
+    if (lateConfirmed) comments.push(`Поздний ${entry} на ${late} мин. По графику ${moment(plan.start, date)}, по отметке ${moment(fact.first.ts, date)}.`);
+    else if (late > 0) warn(`Первый ${entry} в ${moment(fact.first.ts, date)}, по графику с ${moment(plan.start, date)}. По неполной выгрузке опоздание подтвердить нельзя.`);
+    if (earlyConfirmed) comments.push(`Ранний ${exit} на ${early} мин. По графику ${moment(plan.end, date)}, по отметке ${moment(fact.last.ts, date)}.`);
     if (early > 0 && !covered && fact.boundaryGood) warn(`Последний ${exit} в ${moment(fact.last.ts, date)}, по графику до ${moment(plan.end, date)}. По неполной выгрузке ранний уход подтвердить нельзя.`);
   }
-  if (!fact.first || !fact.last || !fact.boundaryGood || fact.messages.length || issues.length || (comparable && !covered)) {
+  if (!gateFallback && (!fact.first || !fact.last || !fact.boundaryGood || fact.messages.length)) {
     if (!fact.first) warn(`В выгрузке нет отметки «${entry}» за эту смену.`);
     if (!fact.last) warn(`В выгрузке нет отметки «${exit}» за эту смену.`);
     if (!factory && (!fact.first || !fact.last) && fact.all.some(e => e.from === OUTSIDE || e.to === OUTSIDE)) {
       warn('Отметки проходной подтверждают присутствие на заводе. Для расчёта времени в цехе нужна вторая цеховая отметка.');
     }
     if (fact.first && fact.last && !fact.boundaryGood) warn('Последовательность отметок входа и выхода не позволяет однозначно определить границы смены.');
-    if (comparable && !covered && !issues.length) warn(explainCoverage());
     for (const message of fact.messages) warn(message);
+  }
+  if (comparable && !covered && !issues.length) warn(explainCoverage());
+  const timingDeviation = !uncertainSchedule && (lateConfirmed || earlyConfirmed);
+  if (complete && (fact.outsideWithinSpan > 0 || timingDeviation)) {
+    level = 'red';
+    if (!timingDeviation) status = 'Выходил с завода';
+    else if (lateConfirmed && earlyConfirmed) status = 'Поздний вход и ранний уход';
+    else if (lateConfirmed) status = 'Поздний вход';
+    else status = 'Ранний уход';
+  } else if (complete && !uncertainSchedule && !issues.length && (!comparable || covered)) {
+    level = plan.knownOff || differentFixedShift ? 'amber' : 'green';
+    if (level === 'amber') status = 'Вышел вне графика';
   }
   return finish();
 }

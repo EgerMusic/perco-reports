@@ -14,7 +14,7 @@ const ev=rows=>parseEvents([headers,...rows],'events.xlsx').events;
 const double=ev([event('01-11-2026 06:40:00',O,H),event('01-11-2026 06:50:00',H,W),event('01-11-2026 18:30:00',W,H),event('01-11-2026 18:35:00',H,O),event('01-11-2026 18:45:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 07:00:00',W,H),event('02-11-2026 07:15:00',H,O)]);
 let r=buildShiftReport(double,plan(),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-01');
 assert.equal(r.rows.length,2,'two working shifts on one calendar date must stay separate');
-assert(r.rows.every(x=>x.status==='Вышел в свою смену'&&x.level==='green'));
+assert.deepEqual(r.rows.map(x=>[x.status,x.level]),[['Ранний уход','red'],['Вышел в свою смену','green']]);
 assert.equal(duration(aggregateShops(r,'month').rows[0].lunchShop),'2:00');
 const consecutive=ev([event('01-11-2026 18:40:00',O,H),event('01-11-2026 18:50:00',H,W),event('02-11-2026 06:30:00',W,H),event('02-11-2026 06:35:00',H,O),event('02-11-2026 06:45:00',O,H),event('02-11-2026 06:50:00',H,W),event('02-11-2026 19:00:00',W,H),event('02-11-2026 19:15:00',H,O)]);
 r=buildShiftReport(consecutive,plan(['11','11'],['808080','FFFFFF'],'Ноябрь 2026',['1','2']),presence('С 07:00 до 19:00'),'2026-11-01','2026-11-02');
@@ -65,7 +65,7 @@ const separated=[...parseEvents([headers,...[event('01-11-2026 06:40:00',O,H),ev
 const uncovered=buildShiftReport(separated,plan(['11'],['FFFFFF'],'Ноябрь 2026',['2']),presence('С 07:00 до 19:00'),'2026-11-02','2026-11-02').rows[0];
 assert.equal(uncovered.status,'Недостаточно данных','a gap between uploaded files must not become absence');
 const unknownWithoutMarks=buildShiftReport(separated,plan(['б'],['FFFFFF'],'Ноябрь 2026',['2']),null,'2026-11-02','2026-11-02').rows[0];
-assert.equal(unknownWithoutMarks.level,'gray','unknown code without passes still needs a row');
+assert.equal(unknownWithoutMarks.level,'blue','unknown code without passes still needs a row');
 assert(unknownWithoutMarks.comments.some(c=>c.includes('«б»') && c.includes('не распознано')));
 assert(unknownWithoutMarks.comments.includes('Нужно ручное рассмотрение.'));
 console.log('Robustness checks passed: separate shifts, unknown codes, invalid timestamps, trimmed headers, new month/year, leap dates, duplicate roster rows.');

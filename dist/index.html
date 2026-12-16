@@ -20,11 +20,20 @@
       <div id="workspace" hidden>
         <div class="filter-row"><label>С даты<input id="from-date" type="date"></label><label>По дату<input id="to-date" type="date"></label><label>Сортировка<select id="sort"><option value="name">По фамилии</option><option value="date-asc">По дате ↑</option><option value="date-desc">По дате ↓</option></select></label><button id="calculate" type="button" class="primary">Показать</button><button id="export-all" type="button" class="export-button">↓ Скачать Excel</button></div>
         <div id="summary" class="summary" aria-live="polite"></div>
-        <section class="results" aria-labelledby="results-title"><div class="section-heading"><div><div class="eyebrow">РЕЗУЛЬТАТ</div><h2 id="results-title">Ведомости</h2></div><div class="tabs" role="tablist" aria-label="Ведомости"><button class="tab active" type="button" role="tab" aria-selected="true" data-tab="plant">Подробные проходы</button><button class="tab" type="button" role="tab" aria-selected="false" data-tab="presence">Сводка PERCo</button></div></div>
-          <div class="table-card" data-panel="plant"><div class="table-scroll"><table id="plant-table" class="attendance-table"></table></div></div>
-          <div class="table-card" data-panel="presence" hidden><div class="table-scroll"><table id="presence-table" class="attendance-table"></table></div></div>
-        </section>
       </div>
+      <section class="results" aria-labelledby="results-title">
+        <div class="section-heading">
+          <div><div class="eyebrow">РЕЗУЛЬТАТ</div><h2 id="results-title">Ведомости</h2></div>
+          <div class="tabs" role="tablist" aria-label="Ведомости">
+            <button id="tab-plant" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-plant" data-tab="plant">Подробные проходы</button>
+            <button id="tab-presence" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-presence" data-tab="presence" tabindex="-1">Сводка PERCo</button>
+            <button id="tab-guide" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" data-tab="guide" tabindex="-1">Инструкция</button>
+          </div>
+        </div>
+        <div id="panel-plant" class="table-card" role="tabpanel" aria-labelledby="tab-plant" data-panel="plant"><div class="table-scroll"><table id="plant-table" class="attendance-table"></table></div></div>
+        <div id="panel-presence" class="table-card" role="tabpanel" aria-labelledby="tab-presence" data-panel="presence" hidden><div class="table-scroll"><table id="presence-table" class="attendance-table"></table></div></div>
+        <div id="panel-guide" class="table-card guide-card" role="tabpanel" aria-labelledby="tab-guide" data-panel="guide" tabindex="0" hidden></div>
+      </section>
     </section>
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
   </main>

@@ -23,8 +23,34 @@ const bySort = (a, b) => {
   const date = a.date.localeCompare(b.date) * ($('sort').value === 'date-desc' ? -1 : 1);
   return $('sort').value === 'name' ? person || date : date || person;
 };
-const styleFor = level => level === 'red' ? S.redRow : level === 'amber' ? S.amberRow : level === 'green' ? S.greenRow : S.grayRow;
-const styleStrong = level => level === 'red' ? S.red : level === 'amber' ? S.amber : level === 'green' ? S.green : S.grayRow;
+const colors = {
+  green: { row:S.greenRow, badge:S.green, name:'Зелёный', meaning:'Вход и выход подтверждены по цеху или через АБК. Смена по графику, отклонений нет.' },
+  red: { row:S.redRow, badge:S.red, name:'Красный', meaning:'Подтверждённое опоздание, ранний уход, выход с завода посреди смены или невыход на назначенную смену.' },
+  amber: { row:S.amberRow, badge:S.amber, name:'Жёлтый', meaning:'Сотрудник вышел вне графика. В комментарии указано, что стояло по графику.' },
+  blue: { row:S.blueRow, badge:S.blue, name:'Синий', meaning:'Нужна сверка проходов или графика, либо выгрузка не покрывает всю смену. Подробности в комментарии.' },
+};
+const instructions = [
+  ['Как считаются часы', 'Из интервала от первого входа до последнего выхода вычитаются час обеда и подтверждённое время вне завода внутри этого интервала. При смене 07:00–19:00 и выходе с 13:00 до 15:00 получится одна смена и 9 ч без обеда.'],
+  ['Выход и возврат', 'Выход через АБК и последующий возврат в пределах смены считаются перерывом. Его длительность указана в комментарии. Для расчёта нужны обе отметки АБК.'],
+  ['Если совпало несколько признаков', 'Неполная пара проходов отмечается синим. При подтверждённой паре красный имеет приоритет, если отклонение установлено. Если отклонение нельзя оценить по графику или выгрузке, ставится синий. Все причины остаются в комментариях.'],
+  ['Ночные смены', 'Ночная смена относится к дате начала. При 12-часовом сменном графике замена дня на ночь или наоборот допускается.'],
+];
+
+function renderGuide() {
+  $('panel-guide').innerHTML = `<h3>Что означают цвета</h3><dl class="guide-legend">${Object.entries(colors).map(([level, color]) =>
+    `<div><dt><span class="status-${level}">${esc(color.name)}</span></dt><dd>${esc(color.meaning)}</dd></div>`
+  ).join('')}</dl><dl class="guide-notes">${instructions.map(([title,text]) => `<div><dt>${esc(title)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl>`;
+}
+
+function makeGuideSheet() {
+  const entries = Object.values(colors);
+  return {
+    name:'Инструкция', headers:['Цвет или правило','Что означает'], columnWidths:[32,100],
+    rows:[...entries.map(color=>[color.name,color.meaning]),...instructions],
+    rowStyles:entries.map(color=>color.row),
+    cellStyles:entries.map(color=>({0:color.badge})),
+  };
+}
 
 function renderTable(id, headers, rows) {
   $(id).innerHTML = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${headers.length}" class="empty">Нет данных за выбранный период.</td></tr>`}</tbody>`;
@@ -82,8 +108,8 @@ function makeReportSheet(tab, rows) {
       ];
     }),
     columnWidths: [18, 30, 12, 27, 24, 24, 23, 74, 26, 43, 43, 49],
-    rowStyles: lines.map(({ row, count }) => count === undefined ? styleFor(row.level) : S.blueRow),
-    cellStyles: lines.map(({ row, count }) => ({ 7: count === undefined ? styleStrong(row.level) : S.blue })),
+    rowStyles: lines.map(({ row, count }) => count === undefined ? colors[row.level].row : S.grayRow),
+    cellStyles: lines.map(({ row, count }) => ({ 7: count === undefined ? colors[row.level].badge : S.header })),
   };
 }
 
@@ -97,10 +123,11 @@ function recalculate() {
   $('summary').innerHTML = [
     [new Set(rows.map(row => row.employeeKey)).size, 'Сотрудников'],
     [rows.length, 'Строк в отчёте'],
-    [rows.filter(row => row.level === 'red').length, 'Невыходов на смену'],
+    [rows.filter(row => row.status === 'Не вышел на смену').length, 'Невыходов на смену'],
     [rows.filter(row => row.needsReview).length, 'Строк для ручного рассмотрения'],
   ].map(([value, label]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join('');
   exportSheets = reportTabs.map(tab => makeReportSheet(tab, tab.factory ? summaryRows : rows.filter(row => row.accounting !== 'factory')));
+  exportSheets.push(makeGuideSheet());
 }
 
 function refresh(resetDates = false) {
@@ -114,6 +141,7 @@ function refresh(resetDates = false) {
     fromInput.max = toInput.max = '';
     exportSheets = [];
     $('export-all').disabled = true;
+    for (const tab of reportTabs) renderTable(tab.id, headers, []);
     return;
   }
   const lastDate = range ? localDate(range.end) : '';
@@ -227,10 +255,26 @@ loadFiles({
 });
 for (const id of ['calculate','sort']) $(id).addEventListener(id==='calculate'?'click':'change',()=>{try{recalculate();notify('');}catch(error){notify(error.message);}});
 $('export-all').addEventListener('click',async()=>{try{recalculate();await downloadWorkbook(exportSheets,`PERCo_${$('from-date').value}_${$('to-date').value}.xlsx`);}catch(error){notify(`Не удалось создать Excel: ${error.message}`);}});
-document.querySelectorAll('.tab').forEach(tab=>tab.addEventListener('click',()=>{
-  document.querySelectorAll('.tab').forEach(x=>{const active=x===tab;x.classList.toggle('active',active);x.setAttribute('aria-selected',String(active));});
-  document.querySelectorAll('[data-panel]').forEach(panel=>{panel.hidden=panel.dataset.panel!==tab.dataset.tab;});
-}));
+const tabs = [...document.querySelectorAll('.tab')];
+function selectTab(tab) {
+  for (const item of tabs) {
+    const active = item === tab;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+    $(item.getAttribute('aria-controls')).hidden = !active;
+  }
+}
+tabs.forEach((tab, index)=>{
+  tab.addEventListener('click',()=>selectTab(tab));
+  tab.addEventListener('keydown',event=>{
+    const target = { ArrowLeft:(index-1+tabs.length)%tabs.length, ArrowRight:(index+1)%tabs.length, Home:0, End:tabs.length-1 }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[target]);
+    tabs[target].focus();
+  });
+});
 $('clear-data').addEventListener('click',()=>{
   if(!confirm('Удалить загруженные данные?'))return;
   uploadGeneration++;
@@ -241,3 +285,5 @@ $('clear-data').addEventListener('click',()=>{
   refresh();
   notify('Данные удалены.');
 });
+renderGuide();
+refresh();
